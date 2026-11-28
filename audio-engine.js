@@ -1,27 +1,30 @@
 /* ============================================================================
- * مصحف التدبر — Audio Engine (v6 — Single-Element Lock-Screen Continuity)
+ * مصحف التدبر — Audio Engine (v7 — Fluid Single-Element Lock-Screen Engine)
  * ----------------------------------------------------------------------------
- * Designed specifically for mobile PWAs (iOS Safari, Android Chrome, Desktop):
+ * Designed for mobile PWAs (iOS Safari, Android Chrome, Desktop):
  *
  *  1. Zero skipped letters at the start of any verse:
- *     - Plays every reciter's original MP3 from 0.000s to natural `ended`.
- *     - No destructive silence trimming, no WAV re-encoding, and no MP3
- *       `currentTime` seeking that clips soft opening consonants.
+ *     - Plays every reciter's original MP3 strictly from 0.000s (zero lead
+ *       trimming, zero WAV re-encoding, zero MP3 start seeking).
  *
- *  2. Continuous playback when the phone screen turns off:
+ *  2. Fluid verse-to-verse transitions (no awkward dead pause):
+ *     - Lightweight, non-destructive trailing-silence detection measures ONLY
+ *       the dead silence at the END of each prefetched MP3 (using a very
+ *       conservative -36 dB threshold + 90 ms safety tail) so the next verse
+ *       starts smoothly right after the reciter finishes, without cutting
+ *       either the end of the current verse or the start of the next.
+ *
+ *  3. Continuous playback when the phone screen turns off:
  *     - Uses ONE single DOM-attached <audio> element for the entire session.
- *       Never swaps to a second <audio> element, never recreates `new Audio()`,
- *       and never calls `pause()` or clears `src` between verses.
- *     - Eagerly prefetches upcoming verses into pre-built RAM `blob:` URLs so
- *       switching verses inside `ended` takes < 5 ms with zero network wait.
- *     - Assigns `el.src = nextSrc` and calls `el.play()` SYNCHRONOUSLY as the
- *       very first action inside `ended`, before updating UI or MediaSession.
- *     - Plays inter-verse gaps as a real silent PCM WAV on the SAME <audio>
- *       element so iOS/Android never suspend the background audio session.
+ *       Never swaps elements, never calls pause() or load() between verses.
+ *     - Prefetches 10 verses ahead into pre-built RAM `blob:` URLs so
+ *       transitions happen synchronously in < 5 ms with zero network wait.
+ *     - Plays inter-verse gaps as a real silent PCM WAV on the SAME element.
  *
- *  3. Resilient recovery:
- *     - Automatic fallback: RAM blob -> /audio/ proxy -> direct EveryAyah URL,
- *       plus backoff retries and a stall watchdog for flaky mobile networks.
+ *  4. Native player UI feedback & resilience:
+ *     - Reports live progress (`onProgress`) and buffering (`onBuffering`).
+ *     - Fallback chain: RAM blob -> /audio/ proxy -> direct EveryAyah URL,
+ *       with backoff retries and stall recovery watchdog.
  * ============================================================================ */
 
 (function (global) {
@@ -53,6 +56,9 @@
   const GAPS = [0, 0.3, 0.6, 1, 2];
 
   const CONFIG = {
+    KEEP_OUT: 0.09,          // 90 ms safety margin kept after last audible voice
+    MIN_TAIL_TRIM: 0.08,     // Ignore tiny trailing silences under 80 ms
+    TAIL_POLL_MS: 55,        // Foreground poll interval near verse end for tight handoff
     PREFETCH_AHEAD: 10,      // Verses prefetched into RAM blob URLs ahead of playback
     MAX_BLOB_CACHE: 16,      // Max MP3 blobs kept in memory
     FETCH_TIMEOUT_MS: 12000, // Per-request network timeout
@@ -61,7 +67,7 @@
   };
 
   /* --------------------------------------------------------------------------
-   * Silent WAV Generator (keeps OS audio session alive during inter-verse gaps)
+   * Helpers: Silent WAV Generator & Conservative Trailing-Silence Detector
    * ------------------------------------------------------------------------ */
 
   function pad3(x) {
@@ -100,14 +106,60 @@
     return url;
   }
 
+  /**
+   * Measures ONLY dead trailing silence at the END of a recording.
+   * Uses a very conservative threshold (-36 dB below peak) and keeps KEEP_OUT
+   * (90 ms) after the last audible sound so endings are never clipped.
+   * NEVER touches or trims the beginning of a verse.
+   */
+  function detectTrailingSilence(samples, sampleRate) {
+    const win = Math.max(1, Math.round(sampleRate * 0.01)); // 10 ms windows
+    const count = Math.floor(samples.length / win);
+    if (count < 20) return 0;
+
+    const rms = new Float32Array(count);
+    let peak = 0;
+    for (let i = 0; i < count; i++) {
+      let sumSq = 0;
+      for (let j = i * win, end = j + win; j < end; j++) {
+        sumSq += samples[j] * samples[j];
+      }
+      const v = Math.sqrt(sumSq / win);
+      rms[i] = v;
+      if (v > peak) peak = v;
+    }
+    if (peak < 0.005) return 0;
+
+    // Estimate noise floor from quietest 10% of windows
+    const sorted = Array.from(rms).sort((a, b) => a - b);
+    const noise = sorted[Math.floor(count * 0.1)];
+    const threshold = Math.max(0.004, peak * 0.015, noise * 2.2);
+
+    // Scan backwards from the end to find the last audible window
+    let endWin = count - 1;
+    while (endWin > 10 && rms[endWin] < threshold) {
+      endWin--;
+    }
+
+    const totalSec = samples.length / sampleRate;
+    const voiceEndSec = ((endWin + 1) * win) / sampleRate;
+    const trimmable = totalSec - voiceEndSec - CONFIG.KEEP_OUT;
+    // Cap trim so corrupted/unusual files can never skip actual audio
+    if (trimmable < CONFIG.MIN_TAIL_TRIM) return 0;
+    return Math.min(trimmable, Math.max(0, totalSec - 0.6));
+  }
+
   /* --------------------------------------------------------------------------
-   * Eager Verse Prefetch & RAM Blob URL Cache
+   * Eager Verse Prefetch, RAM Blob Cache & Sequential Tail Analyzer
    * ------------------------------------------------------------------------ */
 
   function createVerseCache(opts) {
     const isActiveSrc = opts.isActiveSrc;
     const blobMap = new Map();     // remoteUrl -> ObjectURL (audio/mpeg)
     const pendingMap = new Map();  // remoteUrl -> Promise<string|null>
+    const tailMap = Object.create(null); // remoteUrl -> trailing silence seconds to skip
+    const analyzeQueue = [];       // Array<{ url, ab }>
+    let analyzing = false;
 
     let proxyUnavailable = !opts.standalone || /github\.io$/i.test(location.hostname);
     let directCorsBlocked = false;
@@ -121,6 +173,55 @@
         return await fetch(reqUrl, ctrl ? Object.assign({}, init, { signal: ctrl.signal }) : init);
       } finally {
         if (timer) clearTimeout(timer);
+      }
+    }
+
+    function decodeBuffer(ab) {
+      return new Promise((resolve) => {
+        const OfflineCtx = global.OfflineAudioContext || global.webkitOfflineAudioContext;
+        if (!OfflineCtx) { resolve(null); return; }
+        let ctx;
+        try {
+          // 1-sample dummy OfflineAudioContext is only used for decodeAudioData
+          ctx = new OfflineCtx(1, 1, 22050);
+        } catch (_) {
+          try { ctx = new OfflineCtx(1, 44100, 44100); } catch (__) { resolve(null); return; }
+        }
+        let settled = false;
+        const done = (buf) => { if (!settled) { settled = true; resolve(buf || null); } };
+        try {
+          const p = ctx.decodeAudioData(ab.slice(0), done, () => done(null));
+          if (p && typeof p.then === "function") p.then(done, () => done(null));
+        } catch (_) {
+          done(null);
+        }
+      });
+    }
+
+    function enqueueTailAnalysis(url, ab) {
+      if (tailMap[url] !== undefined || document.hidden) return;
+      if (analyzeQueue.length > 8) return;
+      if (analyzeQueue.some((x) => x.url === url)) return;
+      analyzeQueue.push({ url, ab });
+      if (!analyzing) drainAnalyzeQueue();
+    }
+
+    async function drainAnalyzeQueue() {
+      if (analyzing) return;
+      analyzing = true;
+      try {
+        while (analyzeQueue.length && !document.hidden) {
+          const item = analyzeQueue.shift();
+          if (!item || tailMap[item.url] !== undefined) continue;
+          const audioBuf = await decodeBuffer(item.ab);
+          // Drop ArrayBuffer reference immediately so GC frees memory
+          item.ab = null;
+          if (!audioBuf) continue;
+          const samples = audioBuf.getChannelData(0);
+          tailMap[item.url] = detectTrailingSilence(samples, audioBuf.sampleRate);
+        }
+      } finally {
+        analyzing = false;
       }
     }
 
@@ -192,6 +293,7 @@
         const blobUrl = URL.createObjectURL(new Blob([ab], { type: "audio/mpeg" }));
         blobMap.set(url, blobUrl);
         evictIfNeeded();
+        enqueueTailAnalysis(url, ab);
         return blobUrl;
       })().catch(() => {
         pendingMap.delete(url);
@@ -215,6 +317,7 @@
 
     function invalidate(url) {
       pendingMap.delete(url);
+      delete tailMap[url];
       const b = blobMap.get(url);
       if (b && !isActiveSrc(b)) URL.revokeObjectURL(b);
       blobMap.delete(url);
@@ -222,6 +325,7 @@
 
     function clearAll() {
       pendingMap.clear();
+      analyzeQueue.length = 0;
       for (const [k, u] of blobMap) {
         if (!isActiveSrc(u)) {
           URL.revokeObjectURL(u);
@@ -232,10 +336,12 @@
 
     return {
       hasBlob: (url) => blobMap.has(url),
+      getTail: (url) => tailMap[url] || 0,
       fetchVerse,
       getSource,
       invalidate,
-      clearAll
+      clearAll,
+      resumeAnalysis: () => { if (!document.hidden && analyzeQueue.length) drainAnalyzeQueue(); }
     };
   }
 
@@ -248,11 +354,13 @@
     let playId = 0;
     let handedPlayId = 0;
     let stallTimer = null;
+    let tailTimer = null;
     let retryTimer = null;
     let lastProgressTime = -1;
     let lastProgressAt = 0;
     let retryCount = 0;
     let userPaused = false;
+    let isBuffering = false;
     let pendingViewSync = null;
 
     // Single persistent <audio> element attached to DOM
@@ -278,6 +386,16 @@
       standalone: hooks.standalone,
       isActiveSrc: (blobUrl) => !!(audioEl && audioEl.src === blobUrl)
     });
+
+    function setBuffering(on) {
+      if (isBuffering === on) return;
+      isBuffering = on;
+      if (hooks.onBuffering) hooks.onBuffering(on);
+    }
+
+    function reportProgress(cur, dur) {
+      if (hooks.onProgress) hooks.onProgress(cur, dur);
+    }
 
     function ensureElement() {
       if (audioEl) return audioEl;
@@ -307,12 +425,58 @@
       return userPaused;
     }
 
+    /* ---- Smooth trailing-silence handoff check ---- */
+
+    function checkTailEnd(el) {
+      if (!el || !state.s || state.inGap || userPaused || el.paused || el.ended) return;
+      const dur = el.duration;
+      if (!dur || !isFinite(dur) || dur <= 0.6) return;
+      const url = el.dataset.url;
+      if (!url) return;
+      const tail = cache.getTail(url);
+      if (tail <= 0) return;
+      // When gap is 0 ("no gap"), skip measured dead trailing silence so the
+      // next verse flows naturally without an awkward pause between verses.
+      // When gap > 0, still trim excessive dead silence (> 0.15s) so the
+      // user's chosen gap duration feels accurate rather than doubled.
+      const gap = hooks.getGapSec();
+      const effectiveTrim = gap > 0 ? Math.max(0, tail - 0.1) : tail;
+      if (effectiveTrim <= 0) return;
+      const remaining = dur - el.currentTime;
+      if (remaining <= effectiveTrim) {
+        triggerVerseEndOnce();
+      }
+    }
+
     /* ---- Event bindings on the single <audio> element ---- */
 
     function bindElementEvents(el) {
+      el.addEventListener("loadstart", () => {
+        if (!state.s || state.inGap) return;
+        if (el.dataset.kind !== "blob") setBuffering(true);
+      });
+
+      el.addEventListener("waiting", () => {
+        if (!state.s || state.inGap || userPaused) return;
+        setBuffering(true);
+      });
+
+      el.addEventListener("canplay", () => {
+        if (!state.s || state.inGap) return;
+        setBuffering(false);
+      });
+
+      el.addEventListener("playing", () => {
+        if (!state.s) return;
+        setBuffering(false);
+        lastProgressTime = el.currentTime;
+        lastProgressAt = Date.now();
+      });
+
       el.addEventListener("loadedmetadata", () => {
         if (!state.s || state.inGap) return;
         updatePositionState(el);
+        reportProgress(el.currentTime || 0, el.duration || 0);
       });
 
       el.addEventListener("timeupdate", () => {
@@ -320,7 +484,10 @@
         if (el.currentTime !== lastProgressTime) {
           lastProgressTime = el.currentTime;
           lastProgressAt = Date.now();
+          if (isBuffering) setBuffering(false);
         }
+        if (!document.hidden) reportProgress(el.currentTime || 0, el.duration || 0);
+        checkTailEnd(el);
       });
 
       el.addEventListener("ended", () => {
@@ -350,12 +517,14 @@
         // Ignore the transient `pause` event fired automatically right before `ended`
         if (!state.s || state.inGap || el.ended) return;
         userPaused = true;
+        setBuffering(false);
         updateMediaSessionState();
         hooks.onUIUpdate();
       });
 
       el.addEventListener("error", () => {
         if (!state.s || !el.getAttribute("src")) return;
+        setBuffering(false);
         if (state.inGap) {
           const nextFn = state.gapNext;
           state.inGap = false;
@@ -373,8 +542,15 @@
       onVerseEnded();
     }
 
-    function startStallWatchdog() {
-      if (stallTimer) clearInterval(stallTimer);
+    function startWatchers() {
+      stopTimers();
+      if (!document.hidden) {
+        tailTimer = setInterval(() => {
+          if (audioEl && state.s && !state.inGap && !userPaused) {
+            checkTailEnd(audioEl);
+          }
+        }, CONFIG.TAIL_POLL_MS);
+      }
       stallTimer = setInterval(() => {
         if (!audioEl || !state.s || userPaused || state.inGap || audioEl.paused || audioEl.ended) return;
         const now = Date.now();
@@ -397,6 +573,7 @@
     }
 
     function stopTimers() {
+      if (tailTimer) { clearInterval(tailTimer); tailTimer = null; }
       if (stallTimer) { clearInterval(stallTimer); stallTimer = null; }
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     }
@@ -408,6 +585,7 @@
       el.dataset.url = url;
       el.dataset.kind = resolved.kind;
       el.src = resolved.src;
+      if (resolved.kind === "blob") setBuffering(false);
     }
 
     function safePlay(el, url, myPlayId) {
@@ -438,6 +616,7 @@
           handlePlaybackFailure(el, myPlayId);
         } else {
           userPaused = true;
+          setBuffering(false);
           updateMediaSessionState();
           hooks.onUIUpdate();
         }
@@ -509,6 +688,10 @@
 
     async function prefetchAhead(s, v, bas) {
       const urls = [];
+      // Also prefetch the current verse if it wasn't in RAM yet (so tail analysis runs)
+      const curUrl = targetToUrl({ s, v, bas });
+      if (curUrl) urls.push(curUrl);
+
       if (state.queue && state.queue.length) {
         for (const item of state.queue.slice(0, CONFIG.PREFETCH_AHEAD)) {
           urls.push(audioUrl(item[0], item[1]));
@@ -641,14 +824,15 @@
       state.bas = bas;
       lastProgressTime = -1;
       lastProgressAt = Date.now();
+      reportProgress(0, 1);
 
       // Assign source & start playback IMMEDIATELY on the single <audio> element
-      // (zero silence trimming, zero currentTime seeking -> starts cleanly at 0.000s)
+      // (strictly 0.000s start — zero lead trimming, zero start seeking)
       assignSource(el, url, false);
       safePlay(el, url, myPlayId);
 
       // Everything else runs after el.play() is already kicked off
-      startStallWatchdog();
+      startWatchers();
       prefetchAhead(s, v, bas);
 
       if (!bas) hooks.onSaveListenPos(s, v, reciter.id);
@@ -681,6 +865,7 @@
         hooks.onUIUpdate();
       } else {
         userPaused = true;
+        setBuffering(false);
         audioEl.pause();
         updateMediaSessionState();
         hooks.onUIUpdate();
@@ -693,6 +878,8 @@
       handedPlayId = 0;
       retryCount = 0;
       userPaused = false;
+      setBuffering(false);
+      reportProgress(0, 0);
       pendingViewSync = null;
       state.s = 0;
       state.v = 0;
@@ -820,14 +1007,26 @@
     /* ---- Visibility / Wake Synchronization ---- */
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) return;
+      if (document.hidden) {
+        if (tailTimer) { clearInterval(tailTimer); tailTimer = null; }
+        return;
+      }
       if (state.s) {
+        if (!tailTimer) {
+          tailTimer = setInterval(() => {
+            if (audioEl && state.s && !state.inGap && !userPaused) {
+              checkTailEnd(audioEl);
+            }
+          }, CONFIG.TAIL_POLL_MS);
+        }
+        cache.resumeAnalysis();
         if (pendingViewSync) {
           const target = pendingViewSync;
           pendingViewSync = null;
           hooks.onSyncView(target.s, target.v);
         }
         hooks.onMarkPlaying();
+        if (audioEl && !state.inGap) reportProgress(audioEl.currentTime || 0, audioEl.duration || 0);
       }
     });
 

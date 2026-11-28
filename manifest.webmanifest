@@ -1,10 +1,14 @@
 {
+  "id": "/",
   "name": "مصحف التدبر",
   "short_name": "مصحف التدبر",
   "description": "قراءة القرآن وتفسيره والاستماع إليه وحفظه",
   "lang": "ar",
   "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#0b0a08",
   "theme_color": "#0b0a08",
   "icons": [
