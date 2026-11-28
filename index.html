@@ -629,14 +629,19 @@ button,a,[role="button"],summary{-webkit-tap-highlight-color:transparent;touch-a
 /* Smooth animated mini-player with live progress bar & buffering state */
 .player{transform:translateY(100%);transition:transform .26s cubic-bezier(.22,1,.36,1);will-change:transform}
 .player.open{transform:translateY(0)}
-.plprog{position:absolute;inset:0 0 auto 0;height:2.5px;background:color-mix(in srgb,var(--gold) 22%,transparent);overflow:hidden;pointer-events:none}
+.plprog{position:absolute;inset:0 0 auto 0;height:2px;background:color-mix(in srgb,var(--gold) 22%,transparent);overflow:hidden;pointer-events:none}
 .plprog i{display:block;height:100%;width:0;background:var(--gold);transition:width .25s linear}
-.player .wrap{gap:6px;padding-block:9px 8px}
-.pbtn.sm{width:32px;height:32px;border-color:color-mix(in srgb,var(--gold) 50%,transparent)}
+.player .wrap{gap:6px;padding-block:6px 5px}
+.pbtn{width:34px;height:34px}
+.pbtn.sm{width:30px;height:30px;border-color:color-mix(in srgb,var(--gold) 45%,transparent)}
 .pbtn.sm svg{width:14px;height:14px}
+.pbtn.ploop svg{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.pbtn.ploop[aria-pressed="true"]{background:color-mix(in srgb,var(--gold) 22%,transparent);border-color:var(--gold);color:var(--gold)}
 .pbtn.main.loading{position:relative;color:transparent}
-.pbtn.main.loading::after{content:"";position:absolute;width:16px;height:16px;border:2px solid rgba(17,17,17,.25);border-top-color:#111;border-radius:50%;animation:spin .75s linear infinite}
-.pinfo{background:none;border:0;padding:2px 4px;text-align:right;color:inherit;border-radius:8px;min-width:0}
+.pbtn.main.loading::after{content:"";position:absolute;width:15px;height:15px;border:2px solid rgba(17,17,17,.25);border-top-color:#111;border-radius:50%;animation:spin .75s linear infinite}
+.pinfo{background:none;border:0;padding:0 4px;text-align:right;color:inherit;border-radius:8px;min-width:0;line-height:1.2}
+.pinfo b{font-size:.86rem}
+.pinfo small{display:block;font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pinfo:active{background:color-mix(in srgb,var(--gold) 18%,transparent)}
 .pfoot .pnum{background:none;border:1px solid transparent;border-radius:999px;padding:2px 10px;cursor:pointer;font-size:.95rem}
 .pfoot .pnum:hover,.pfoot .pnum:active{border-color:color-mix(in srgb,var(--gold) 60%,transparent);background:var(--gold-soft)}
@@ -687,9 +692,8 @@ button,a,[role="button"],summary{-webkit-tap-highlight-color:transparent;touch-a
     <button class="pbtn main" type="button" id="plToggle" aria-label="إيقاف مؤقت"></button>
     <button class="pbtn sm" type="button" id="plNext" aria-label="الآية التالية"><svg viewBox="0 0 24 24"><path d="M5 5h2v14H5zm4 7 10 7V5z"/></svg></button>
     <button class="pinfo" type="button" id="plInfo" aria-label="الانتقال إلى الآية الحالية"><b id="plWhat"></b><small id="plWho"></small></button>
-    <button class="pgap ploop" type="button" id="plLoop" aria-label="تكرار السورة" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg><span></span></button>
-    <button class="pgap" type="button" id="plGap" aria-label="الفاصل بين الآيات"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/></svg><span></span></button>
-    <button class="pbtn x" type="button" id="plStop" aria-label="إيقاف التلاوة"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <button class="pbtn sm ploop" type="button" id="plLoop" aria-label="تكرار السورة" title="تكرار السورة" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
+    <button class="pbtn sm x" type="button" id="plStop" aria-label="إيقاف التلاوة"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   </div>
 </div>
 <div class="scrim" id="pscrim" hidden></div>
@@ -960,7 +964,6 @@ const msState=()=>audioEngine.updateMediaSessionState();
   $("#plInfo").onclick=()=>{if(!player.s)return;haptic(6);go(player.s,player.bas?1:player.v)};
   $("#plLoop").onclick=()=>{haptic(6);const on=!loopOn();store.set("plloop",on);updateGapBtn();toast(on?"ستُعاد السورة عند انتهائها":"تنتقل التلاوة إلى السورة التالية")};
   $("#plStop").onclick=()=>{haptic(8);stopAudio()};
-  $("#plGap").onclick=()=>{haptic(6);const i=GAPS.indexOf(gapSec());const g=GAPS[(i+1)%GAPS.length];save("gap",g);updateGapBtn();toast("الفاصل بين الآيات: "+gapLabel(g))};
 })();
 
 function reciterOptions(){return RECITERS.map(r=>`<option value="${r.id}"${r.id===reciter.id?" selected":""}>${r.name}</option>`).join("")}
@@ -978,11 +981,13 @@ function showPlayer(on){
   const bar=$("#player");
   clearTimeout(plHideT);
   if(on){
-    if(bar.hidden){bar.hidden=false;requestAnimationFrame(()=>bar.classList.add("open"))}
+    bar.dataset.shown="1";
+    if(bar.hidden){bar.hidden=false;requestAnimationFrame(()=>{bar.classList.add("open");if(curPage)fitPage()})}
     else bar.classList.add("open");
     document.documentElement.style.setProperty("--pl",bar.offsetHeight+"px");
     if(curPage)fitPage();
   }else{
+    bar.dataset.shown="";
     if(bar.hidden)return;
     bar.classList.remove("open");
     document.documentElement.style.setProperty("--pl","0px");
@@ -991,8 +996,7 @@ function showPlayer(on){
   }
 }
 function updateGapBtn(){
-  const b=$("#plGap");if(b)b.querySelector("span").textContent=gapLabel(gapSec());
-  const l=$("#plLoop");if(l){const on=loopOn();l.setAttribute("aria-pressed",String(on));l.querySelector("span").textContent=on?"تكرار السورة":"السورة التالية";l.hidden=!!player.queue}
+  const l=$("#plLoop");if(l){const on=loopOn();l.setAttribute("aria-pressed",String(on));l.title=on?"تكرار السورة (مفعّل)":"الانتقال للسورة التالية";l.hidden=!!player.queue}
 }
 function updatePlayerBar(){
   updateGapBtn();msState();
@@ -1237,7 +1241,7 @@ function fitPage(){
   const mp=$("#mpage"),body=$("#pbody");if(!mp||!body)return;
   const cs=getComputedStyle(document.documentElement);const padB=parseFloat(cs.paddingBottom)||0;
   const top=$(".bar").getBoundingClientRect().bottom;
-  const pl=$("#player").hidden||!$("#player").classList.contains("open")?0:$("#player").offsetHeight;
+  const pl=$("#player").hidden||!$("#player").dataset.shown?0:$("#player").offsetHeight;
   const vh=(window.visualViewport&&window.visualViewport.height)||window.innerHeight;
   const h=Math.max(360,Math.floor(vh-top-padB-16-pl));
   mp.style.height=h+"px";mp.style.maxWidth=Math.round(Math.max(300,h*0.7))+"px";
