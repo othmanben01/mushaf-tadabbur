@@ -1,29 +1,27 @@
 /* ============================================================================
- * مصحف التدبر — Audio Engine (v5, powered by Howler.js)
+ * مصحف التدبر — Audio Engine (v6 — Single-Element Lock-Screen Continuity)
  * ----------------------------------------------------------------------------
- * Resilient verse-by-verse recitation engine designed for mobile PWAs
- * (iOS Safari, Android Chrome, Desktop):
+ * Designed specifically for mobile PWAs (iOS Safari, Android Chrome, Desktop):
  *
- *  1. Clean, unclipped verse starts:
- *     - Plays every reciter's MP3 directly from 0.000s via Howler.js (HTML5
- *       audio mode) with zero destructive silence trimming and zero MP3
- *       mid-stream seeking, so the opening letters are never skipped or cut.
+ *  1. Zero skipped letters at the start of any verse:
+ *     - Plays every reciter's original MP3 from 0.000s to natural `ended`.
+ *     - No destructive silence trimming, no WAV re-encoding, and no MP3
+ *       `currentTime` seeking that clips soft opening consonants.
  *
- *  2. Smooth transitions & fast prefetching:
- *     - Prefetches upcoming MP3s into an in-memory Blob cache (via /audio/
- *       proxy -> direct EveryAyah fallback) and preloads the next verse in
- *       foreground for near-instant transitions.
+ *  2. Continuous playback when the phone screen turns off:
+ *     - Uses ONE single DOM-attached <audio> element for the entire session.
+ *       Never swaps to a second <audio> element, never recreates `new Audio()`,
+ *       and never calls `pause()` or clears `src` between verses.
+ *     - Eagerly prefetches upcoming verses into pre-built RAM `blob:` URLs so
+ *       switching verses inside `ended` takes < 5 ms with zero network wait.
+ *     - Assigns `el.src = nextSrc` and calls `el.play()` SYNCHRONOUSLY as the
+ *       very first action inside `ended`, before updating UI or MediaSession.
+ *     - Plays inter-verse gaps as a real silent PCM WAV on the SAME <audio>
+ *       element so iOS/Android never suspend the background audio session.
  *
- *  3. Screen-off / Lock-screen reliability:
- *     - Reuses the active unlocked HTML5 audio element from Howler's LIFO
- *       pool when document.hidden is true.
- *     - Implements inter-verse gaps using a real silent PCM WAV played via
- *       Howler so the OS never suspends the audio session between verses.
- *     - Full MediaSession integration (play/pause/next/prev/seekbackward/stop).
- *
- *  4. Resilient recovery:
- *     - Automatic fallback: cached blob -> /audio/ proxy -> direct EveryAyah
- *       URL, with backoff retries and a stall watchdog for flaky networks.
+ *  3. Resilient recovery:
+ *     - Automatic fallback: RAM blob -> /audio/ proxy -> direct EveryAyah URL,
+ *       plus backoff retries and a stall watchdog for flaky mobile networks.
  * ============================================================================ */
 
 (function (global) {
@@ -55,17 +53,12 @@
   const GAPS = [0, 0.3, 0.6, 1, 2];
 
   const CONFIG = {
-    PREFETCH_AHEAD: 6,       // Verses prefetched ahead into RAM
-    MAX_RAW_CACHE: 12,       // Max raw MP3 blobs kept in memory
+    PREFETCH_AHEAD: 10,      // Verses prefetched into RAM blob URLs ahead of playback
+    MAX_BLOB_CACHE: 16,      // Max MP3 blobs kept in memory
     FETCH_TIMEOUT_MS: 12000, // Per-request network timeout
     STALL_TIMEOUT_MS: 12000, // Reload current verse if stalled this long while playing
     MAX_PLAY_RETRIES: 2      // Retries before reporting an error
   };
-
-  if (global.Howler) {
-    global.Howler.autoUnlock = true;
-    global.Howler.html5PoolSize = 10;
-  }
 
   /* --------------------------------------------------------------------------
    * Silent WAV Generator (keeps OS audio session alive during inter-verse gaps)
@@ -95,7 +88,6 @@
     view.setUint16(34, 16, true);
     writeStr(36, "data");
     view.setUint32(40, count * 2, true);
-    // Remaining PCM bytes are already zero-initialized (digital silence)
     return new Blob([buf], { type: "audio/wav" });
   }
 
@@ -109,14 +101,13 @@
   }
 
   /* --------------------------------------------------------------------------
-   * Verse Prefetch & Memory Blob Cache
+   * Eager Verse Prefetch & RAM Blob URL Cache
    * ------------------------------------------------------------------------ */
 
   function createVerseCache(opts) {
     const isActiveSrc = opts.isActiveSrc;
-    const rawMap = new Map();       // url -> ArrayBuffer
-    const pendingMap = new Map();   // url -> Promise<ArrayBuffer|null>
-    const mp3BlobMap = new Map();   // url -> ObjectURL (raw MP3)
+    const blobMap = new Map();     // remoteUrl -> ObjectURL (audio/mpeg)
+    const pendingMap = new Map();  // remoteUrl -> Promise<string|null>
 
     let proxyUnavailable = !opts.standalone || /github\.io$/i.test(location.hostname);
     let directCorsBlocked = false;
@@ -134,35 +125,30 @@
     }
 
     function evictIfNeeded() {
-      let guard = rawMap.size + 2;
-      while (rawMap.size > CONFIG.MAX_RAW_CACHE && guard-- > 0) {
-        const oldest = rawMap.keys().next().value;
+      let guard = blobMap.size + 2;
+      while (blobMap.size > CONFIG.MAX_BLOB_CACHE && guard-- > 0) {
+        const oldest = blobMap.keys().next().value;
         if (!oldest) break;
-        const mp3Url = mp3BlobMap.get(oldest);
-        if (mp3Url && isActiveSrc(mp3Url)) {
-          // Keep currently playing / preloaded blob alive
-          const buf = rawMap.get(oldest);
-          rawMap.delete(oldest);
-          rawMap.set(oldest, buf);
+        const blobUrl = blobMap.get(oldest);
+        if (blobUrl && isActiveSrc(blobUrl)) {
+          blobMap.delete(oldest);
+          blobMap.set(oldest, blobUrl);
           continue;
         }
-        rawMap.delete(oldest);
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
+        blobMap.delete(oldest);
         pendingMap.delete(oldest);
-        if (mp3Url) {
-          URL.revokeObjectURL(mp3Url);
-          mp3BlobMap.delete(oldest);
-        }
       }
     }
 
     function fetchVerse(url) {
-      if (rawMap.has(url)) return Promise.resolve(rawMap.get(url));
+      if (blobMap.has(url)) return Promise.resolve(blobMap.get(url));
       if (pendingMap.has(url)) return pendingMap.get(url);
 
       const p = (async () => {
         let res = null;
 
-        // 1. Try same-origin Vercel proxy (/audio/...)
+        // 1. Try same-origin Vercel proxy (/audio/...) — also populates sw.js offline cache
         if (!proxyUnavailable) {
           try {
             res = await fetchWithTimeout(toProxiedUrl(url));
@@ -201,9 +187,12 @@
           pendingMap.delete(url);
           return null;
         }
-        rawMap.set(url, ab);
+
+        // Pre-build the ObjectURL immediately so `ended` -> `getSource` is O(1) synchronous
+        const blobUrl = URL.createObjectURL(new Blob([ab], { type: "audio/mpeg" }));
+        blobMap.set(url, blobUrl);
         evictIfNeeded();
-        return ab;
+        return blobUrl;
       })().catch(() => {
         pendingMap.delete(url);
         return null;
@@ -215,13 +204,8 @@
 
     function getSource(url, preferNetwork) {
       if (!preferNetwork) {
-        let mp3 = mp3BlobMap.get(url);
-        const raw = rawMap.get(url);
-        if (!mp3 && raw) {
-          mp3 = URL.createObjectURL(new Blob([raw], { type: "audio/mpeg" }));
-          mp3BlobMap.set(url, mp3);
-        }
-        if (mp3) return { src: mp3, kind: "blob" };
+        const blobUrl = blobMap.get(url);
+        if (blobUrl) return { src: blobUrl, kind: "blob" };
       }
       return {
         src: proxyUnavailable ? url : toProxiedUrl(url),
@@ -231,26 +215,23 @@
 
     function invalidate(url) {
       pendingMap.delete(url);
-      rawMap.delete(url);
-      const m = mp3BlobMap.get(url);
-      if (m && !isActiveSrc(m)) URL.revokeObjectURL(m);
-      mp3BlobMap.delete(url);
+      const b = blobMap.get(url);
+      if (b && !isActiveSrc(b)) URL.revokeObjectURL(b);
+      blobMap.delete(url);
     }
 
     function clearAll() {
       pendingMap.clear();
-      rawMap.clear();
-      for (const [k, u] of mp3BlobMap) {
+      for (const [k, u] of blobMap) {
         if (!isActiveSrc(u)) {
           URL.revokeObjectURL(u);
-          mp3BlobMap.delete(k);
+          blobMap.delete(k);
         }
       }
     }
 
     return {
-      hasRaw: (url) => rawMap.has(url),
-      toProxiedUrl,
+      hasBlob: (url) => blobMap.has(url),
       fetchVerse,
       getSource,
       invalidate,
@@ -259,7 +240,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * Main Audio Engine (Howler.js)
+   * Main Audio Engine (Single Persistent DOM-Attached <audio> Element)
    * ------------------------------------------------------------------------ */
 
   function createAudioEngine(hooks) {
@@ -268,28 +249,18 @@
     let handedPlayId = 0;
     let stallTimer = null;
     let retryTimer = null;
-    let preloadTimer = null;
     let lastProgressTime = -1;
     let lastProgressAt = 0;
     let retryCount = 0;
     let userPaused = false;
     let pendingViewSync = null;
 
-    // Active and preloaded Howler instances
-    let currentHowl = null;
-    let currentSoundId = null;
-    let currentUrl = "";
-    let currentSrc = "";
-    let currentKind = "";
-
-    let nextHowl = null;
-    let nextUrl = "";
-    let nextSrc = "";
-    let nextKind = "";
+    // Single persistent <audio> element attached to DOM
+    let audioEl = null;
 
     // Live public state (kept compatible with existing UI code)
     const state = {
-      a: null,          // kept for backwards compatibility (unused by UI)
+      a: null,          // the single active <audio> element
       s: 0,             // current surah (1..114), 0 when stopped
       v: 0,             // current verse (1..N)
       bas: false,       // true if currently playing the opening basmala
@@ -305,110 +276,235 @@
 
     const cache = createVerseCache({
       standalone: hooks.standalone,
-      isActiveSrc: (blobUrl) => blobUrl === currentSrc || blobUrl === nextSrc
+      isActiveSrc: (blobUrl) => !!(audioEl && audioEl.src === blobUrl)
     });
+
+    function ensureElement() {
+      if (audioEl) return audioEl;
+      const el = document.createElement("audio");
+      el.id = "mushaf-audio";
+      el.preload = "auto";
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      el.style.display = "none";
+      if (document.body) {
+        document.body.appendChild(el);
+      } else {
+        document.addEventListener("DOMContentLoaded", () => {
+          if (audioEl && !audioEl.parentNode && document.body) {
+            document.body.appendChild(audioEl);
+          }
+        }, { once: true });
+      }
+      bindElementEvents(el);
+      audioEl = el;
+      state.a = el;
+      return el;
+    }
 
     function isPaused() {
       if (!state.s) return true;
       return userPaused;
     }
 
-    /* ---- Howl lifecycle helpers ---- */
+    /* ---- Event bindings on the single <audio> element ---- */
 
-    function unloadNext() {
-      if (nextHowl) {
-        try { nextHowl.unload(); } catch (_) {}
-      }
-      nextHowl = null;
-      nextUrl = "";
-      nextSrc = "";
-      nextKind = "";
+    function bindElementEvents(el) {
+      el.addEventListener("loadedmetadata", () => {
+        if (!state.s || state.inGap) return;
+        updatePositionState(el);
+      });
+
+      el.addEventListener("timeupdate", () => {
+        if (!state.s || state.inGap) return;
+        if (el.currentTime !== lastProgressTime) {
+          lastProgressTime = el.currentTime;
+          lastProgressAt = Date.now();
+        }
+      });
+
+      el.addEventListener("ended", () => {
+        if (!state.s) return;
+        if (state.inGap) {
+          const nextFn = state.gapNext;
+          state.inGap = false;
+          state.gapNext = null;
+          if (nextFn) nextFn();
+          return;
+        }
+        triggerVerseEndOnce();
+      });
+
+      el.addEventListener("play", () => {
+        if (!state.s) return;
+        userPaused = false;
+        retryCount = 0;
+        lastProgressTime = el.currentTime;
+        lastProgressAt = Date.now();
+        if (!state.inGap) updatePositionState(el);
+        updateMediaSessionState();
+        hooks.onUIUpdate();
+      });
+
+      el.addEventListener("pause", () => {
+        // Ignore the transient `pause` event fired automatically right before `ended`
+        if (!state.s || state.inGap || el.ended) return;
+        userPaused = true;
+        updateMediaSessionState();
+        hooks.onUIUpdate();
+      });
+
+      el.addEventListener("error", () => {
+        if (!state.s || !el.getAttribute("src")) return;
+        if (state.inGap) {
+          const nextFn = state.gapNext;
+          state.inGap = false;
+          state.gapNext = null;
+          if (nextFn) nextFn();
+          return;
+        }
+        handlePlaybackFailure(el, playId);
+      });
     }
 
-    function unloadCurrent() {
-      if (currentHowl) {
-        try { currentHowl.unload(); } catch (_) {}
-      }
-      currentHowl = null;
-      currentSoundId = null;
-      currentUrl = "";
-      currentSrc = "";
-      currentKind = "";
-    }
-
-    function stopTimers() {
-      if (stallTimer) { clearInterval(stallTimer); stallTimer = null; }
-      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-      if (preloadTimer) { clearTimeout(preloadTimer); preloadTimer = null; }
+    function triggerVerseEndOnce() {
+      if (!state.s || handedPlayId === playId) return;
+      handedPlayId = playId;
+      onVerseEnded();
     }
 
     function startStallWatchdog() {
       if (stallTimer) clearInterval(stallTimer);
       stallTimer = setInterval(() => {
-        if (!state.s || userPaused || state.inGap || !currentHowl) return;
+        if (!audioEl || !state.s || userPaused || state.inGap || audioEl.paused || audioEl.ended) return;
         const now = Date.now();
-        const pos = currentHowl.seek();
-        if (typeof pos === "number" && isFinite(pos) && pos !== lastProgressTime) {
-          lastProgressTime = pos;
+        if (audioEl.currentTime !== lastProgressTime) {
+          lastProgressTime = audioEl.currentTime;
           lastProgressAt = now;
           return;
         }
         if (lastProgressAt && now - lastProgressAt >= CONFIG.STALL_TIMEOUT_MS) {
-          const url = currentUrl;
+          const url = audioEl.dataset.url;
           if (!url) return;
-          const resumeAt = typeof pos === "number" && isFinite(pos) ? pos : 0;
+          const resumeAt = audioEl.currentTime || 0;
           lastProgressAt = now;
           if (retryCount < CONFIG.MAX_PLAY_RETRIES) {
             retryCount++;
-            reloadAndResume(url, playId, resumeAt);
+            reloadAndResume(audioEl, url, playId, resumeAt);
           }
         }
       }, 2500);
     }
 
-    /* ---- Prefetching & Preloading next verse ---- */
-
-    function upcomingTarget() {
-      if (!state.s) return null;
-      if (state.queue) {
-        if (!state.queue.length) return null;
-        const [s, v] = state.queue[0];
-        return { s, v, bas: false };
-      }
-      return hooks.getNextPlay(state.s, state.v, state.bas);
+    function stopTimers() {
+      if (stallTimer) { clearInterval(stallTimer); stallTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     }
+
+    /* ---- Playback, Error Recovery & Stall Reload ---- */
+
+    function assignSource(el, url, preferNetwork) {
+      const resolved = cache.getSource(url, preferNetwork);
+      el.dataset.url = url;
+      el.dataset.kind = resolved.kind;
+      el.src = resolved.src;
+    }
+
+    function safePlay(el, url, myPlayId) {
+      let p;
+      try {
+        p = el.play();
+      } catch (err) {
+        p = Promise.reject(err);
+      }
+      if (!p || typeof p.then !== "function") return;
+
+      p.catch((err) => {
+        if (myPlayId !== playId || !state.s) return;
+        const name = err && err.name ? err.name : "";
+
+        // AbortError happens if src changed mid-play — retry briefly
+        if (name === "AbortError" && retryCount < CONFIG.MAX_PLAY_RETRIES) {
+          retryCount++;
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (myPlayId !== playId || !state.s) return;
+            safePlay(el, url, myPlayId);
+          }, 180);
+          return;
+        }
+
+        if (name !== "NotAllowedError") {
+          handlePlaybackFailure(el, myPlayId);
+        } else {
+          userPaused = true;
+          updateMediaSessionState();
+          hooks.onUIUpdate();
+        }
+      });
+    }
+
+    function reloadAndResume(el, url, myPlayId, resumeAt) {
+      if (myPlayId !== playId || !state.s) return;
+      el.dataset.url = url;
+      el.dataset.kind = "direct";
+      el.src = url;
+      if (resumeAt > 0.5) {
+        const seekOnce = () => {
+          el.removeEventListener("loadedmetadata", seekOnce);
+          if (myPlayId === playId && state.s && isFinite(el.duration) && resumeAt < el.duration - 0.5) {
+            try { el.currentTime = resumeAt; } catch (_) {}
+          }
+        };
+        el.addEventListener("loadedmetadata", seekOnce);
+      }
+      safePlay(el, url, myPlayId);
+    }
+
+    function handlePlaybackFailure(el, myPlayId) {
+      if (myPlayId !== playId || !state.s) return;
+      const url = el.dataset.url;
+      const kind = el.dataset.kind;
+
+      // Step 1: If a RAM blob failed, drop it and try proxy/network immediately
+      if (url && (kind === "blob" || (el.src && el.src.startsWith("blob:")))) {
+        cache.invalidate(url);
+        assignSource(el, url, true);
+        safePlay(el, url, myPlayId);
+        return;
+      }
+
+      // Step 2: If /audio/ proxy failed, fall back directly to EveryAyah URL
+      if (url && (kind === "proxy" || (el.src && el.src.indexOf("/audio/") > -1))) {
+        el.dataset.kind = "direct";
+        el.src = url;
+        safePlay(el, url, myPlayId);
+        return;
+      }
+
+      // Step 3: Transient network retry with backoff
+      if (url && retryCount < CONFIG.MAX_PLAY_RETRIES) {
+        retryCount++;
+        const delay = retryCount === 1 ? 500 : 1500;
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (myPlayId !== playId || !state.s) return;
+          el.dataset.kind = "direct";
+          el.src = url;
+          safePlay(el, url, myPlayId);
+        }, delay);
+        return;
+      }
+
+      hooks.onError("تعذّر تشغيل تلاوة " + reciter.name + ". جرّب قارئًا آخر أو تحقّق من الاتصال.");
+      stop();
+    }
+
+    /* ---- Eager Prefetching (keeps upcoming verses ready in RAM even while locked) ---- */
 
     function targetToUrl(t) {
       if (!t) return "";
       return t.bas && t.s !== 1 && t.s !== 9 ? audioUrl(1, 1) : audioUrl(t.s, t.v);
-    }
-
-    function upcomingUrl() {
-      return targetToUrl(upcomingTarget());
-    }
-
-    function prepareNext() {
-      if (document.hidden || !state.s || hooks.getGapSec() > 0) return;
-      const url = upcomingUrl();
-      if (!url) return;
-      if (nextHowl && nextUrl === url) return;
-      if (!cache.hasRaw(url)) return;
-
-      unloadNext();
-      const resolved = cache.getSource(url, false);
-      nextUrl = url;
-      nextSrc = resolved.src;
-      nextKind = resolved.kind;
-      nextHowl = new global.Howl({
-        src: [resolved.src],
-        format: ["mp3"],
-        html5: true,
-        preload: true,
-        onloaderror: () => {
-          // Drop failed preload quietly; active verse is unaffected
-          if (nextUrl === url) unloadNext();
-        }
-      });
     }
 
     async function prefetchAhead(s, v, bas) {
@@ -425,173 +521,13 @@
           urls.push(targetToUrl(cur));
         }
       }
-      const unique = [...new Set(urls)].filter((u) => u && !cache.hasRaw(u));
+      const unique = [...new Set(urls)].filter((u) => u && !cache.hasBlob(u));
       for (let i = 0; i < unique.length; i += 2) {
         await Promise.all(unique.slice(i, i + 2).map((u) => cache.fetchVerse(u)));
       }
-      if (state.s && !document.hidden) prepareNext();
     }
 
-    /* ---- Playback, Error Recovery & Stall Reload ---- */
-
-    function triggerVerseEndOnce(myPlayId) {
-      if (myPlayId !== playId || !state.s || handedPlayId === playId) return;
-      handedPlayId = playId;
-      onVerseEnded();
-    }
-
-    function attachAndPlay(howl, url, src, kind, myPlayId, opts) {
-      opts = opts || {};
-      currentHowl = howl;
-      currentUrl = url;
-      currentSrc = src;
-      currentKind = kind;
-
-      howl.off("play");
-      howl.off("pause");
-      howl.off("end");
-      howl.off("loaderror");
-      howl.off("playerror");
-      howl.off("load");
-
-      howl.on("load", () => {
-        if (myPlayId !== playId || howl !== currentHowl) return;
-        updatePositionState(howl);
-      });
-
-      howl.on("play", () => {
-        if (myPlayId !== playId || howl !== currentHowl) return;
-        userPaused = false;
-        retryCount = 0;
-        const pos = howl.seek();
-        lastProgressTime = typeof pos === "number" ? pos : 0;
-        lastProgressAt = Date.now();
-        updatePositionState(howl);
-        hooks.onUIUpdate();
-      });
-
-      howl.on("pause", () => {
-        if (myPlayId !== playId || howl !== currentHowl || !state.s || state.inGap) return;
-        userPaused = true;
-        hooks.onUIUpdate();
-      });
-
-      howl.on("end", () => {
-        if (myPlayId !== playId || howl !== currentHowl || !state.s) return;
-        triggerVerseEndOnce(myPlayId);
-      });
-
-      howl.on("loaderror", () => {
-        if (myPlayId !== playId || howl !== currentHowl || !state.s) return;
-        handlePlaybackFailure(url, src, kind, myPlayId, false);
-      });
-
-      howl.on("playerror", () => {
-        if (myPlayId !== playId || howl !== currentHowl || !state.s) return;
-        // If a preloaded second <audio> element was blocked by mobile autoplay policy,
-        // immediately unload and fall back to the primary unlocked pool element.
-        if (opts.fromPreload) {
-          unloadCurrent();
-          playFresh(url, myPlayId, { preferNetwork: false, directOnly: false });
-          return;
-        }
-        // Otherwise wait once for Howler unlock or treat as playback failure
-        howl.once("unlock", () => {
-          if (myPlayId === playId && howl === currentHowl && state.s && !userPaused) {
-            currentSoundId = howl.play();
-          }
-        });
-        userPaused = true;
-        hooks.onUIUpdate();
-      });
-
-      if (opts.resumeAt && opts.resumeAt > 0.5) {
-        const applySeek = () => {
-          if (myPlayId !== playId || howl !== currentHowl || !state.s) return;
-          const dur = howl.duration();
-          if (isFinite(dur) && opts.resumeAt < dur - 0.5) {
-            try { howl.seek(opts.resumeAt, currentSoundId); } catch (_) {}
-          }
-        };
-        if (howl.state() === "loaded") {
-          currentSoundId = howl.play();
-          applySeek();
-        } else {
-          howl.once("load", applySeek);
-          currentSoundId = howl.play();
-        }
-      } else {
-        currentSoundId = howl.play();
-      }
-    }
-
-    function playFresh(url, myPlayId, opts) {
-      opts = opts || {};
-      if (myPlayId !== playId || !state.s) return;
-
-      let resolved;
-      if (opts.directOnly) {
-        resolved = { src: url, kind: "direct" };
-      } else {
-        resolved = cache.getSource(url, !!opts.preferNetwork);
-      }
-
-      const howl = new global.Howl({
-        src: [resolved.src],
-        format: ["mp3"],
-        html5: true,
-        preload: true
-      });
-
-      attachAndPlay(howl, url, resolved.src, resolved.kind, myPlayId, {
-        fromPreload: false,
-        resumeAt: opts.resumeAt || 0
-      });
-    }
-
-    function reloadAndResume(url, myPlayId, resumeAt) {
-      if (myPlayId !== playId || !state.s) return;
-      unloadNext();
-      unloadCurrent();
-      playFresh(url, myPlayId, { directOnly: true, resumeAt });
-    }
-
-    function handlePlaybackFailure(url, src, kind, myPlayId) {
-      if (myPlayId !== playId || !state.s) return;
-
-      // Step 1: If a memory blob failed, drop it and try proxy/network immediately
-      if (kind === "blob" || (src && src.startsWith("blob:"))) {
-        unloadCurrent();
-        cache.invalidate(url);
-        playFresh(url, myPlayId, { preferNetwork: true });
-        return;
-      }
-
-      // Step 2: If /audio/ proxy failed, fall back directly to EveryAyah URL
-      if (kind === "proxy" || (src && src.indexOf("/audio/") > -1)) {
-        unloadCurrent();
-        playFresh(url, myPlayId, { directOnly: true });
-        return;
-      }
-
-      // Step 3: Transient network retry with backoff
-      if (url && retryCount < CONFIG.MAX_PLAY_RETRIES) {
-        retryCount++;
-        const delay = retryCount === 1 ? 500 : 1500;
-        clearTimeout(retryTimer);
-        retryTimer = setTimeout(() => {
-          if (myPlayId !== playId || !state.s) return;
-          unloadCurrent();
-          playFresh(url, myPlayId, { directOnly: true });
-        }, delay);
-        return;
-      }
-
-      hooks.onError("تعذّر تشغيل تلاوة " + reciter.name + ". جرّب قارئًا آخر أو تحقّق من الاتصال.");
-      stop();
-    }
-
-    /* ---- Gap Playback (keeps background audio session unbroken) ---- */
+    /* ---- Gap Playback (plays real silent WAV on the SAME <audio> element) ---- */
 
     function playGapThen(gapSec, fn) {
       if (!gapSec || gapSec <= 0) {
@@ -599,44 +535,28 @@
         return;
       }
       const myPlayId = playId;
+      const el = ensureElement();
       state.inGap = true;
       state.gapNext = () => {
         if (myPlayId !== playId || !state.s) return;
         fn();
       };
-
-      // Unload nextHowl first, then currentHowl so the active unlocked <audio>
-      // element is on top of Howler's LIFO pool and reused for the silent gap.
-      unloadNext();
-      unloadCurrent();
-
-      const gapUrl = getSilenceGapUrl(gapSec);
-      const finishGap = () => {
-        if (myPlayId !== playId || !state.s || !state.inGap) return;
-        const nextFn = state.gapNext;
-        state.inGap = false;
-        state.gapNext = null;
-        if (nextFn) nextFn();
-      };
-
-      const gapHowl = new global.Howl({
-        src: [gapUrl],
-        format: ["wav"],
-        html5: true,
-        preload: true,
-        onend: finishGap,
-        onloaderror: finishGap,
-        onplayerror: () => {
-          // Fallback timer if silent WAV couldn't start
-          setTimeout(finishGap, gapSec * 1000);
-        }
-      });
-
-      currentHowl = gapHowl;
-      currentUrl = "";
-      currentSrc = gapUrl;
-      currentKind = "gap";
-      currentSoundId = gapHowl.play();
+      el.dataset.url = "";
+      el.dataset.kind = "gap";
+      el.src = getSilenceGapUrl(gapSec);
+      const p = el.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          setTimeout(() => {
+            if (myPlayId === playId && state.s && state.inGap) {
+              const nextFn = state.gapNext;
+              state.inGap = false;
+              state.gapNext = null;
+              if (nextFn) nextFn();
+            }
+          }, gapSec * 1000);
+        });
+      }
     }
 
     /* ---- Verse Transitions ---- */
@@ -645,7 +565,6 @@
       const s = state.s;
       const v = state.v;
       const bas = state.bas;
-      if (s && !bas) hooks.onVerseListened(s, v);
 
       // 1. Hifz / Review queue mode
       if (state.queue) {
@@ -654,7 +573,9 @@
           playGapThen(hooks.getGapSec(), () => {
             playVerse(qs, qv, { keep: true, rep, autoAdvance: true });
           });
+          if (s && !bas) hooks.onVerseListened(s, v);
         } else {
+          if (s && !bas) hooks.onVerseListened(s, v);
           const done = state.onDone;
           stop();
           if (done) done();
@@ -670,12 +591,15 @@
       // 2. Normal continuous recitation
       const nx = hooks.getNextPlay(s, v, bas);
       if (!nx) {
+        if (s && !bas) hooks.onVerseListened(s, v);
         stop();
         hooks.onComplete();
         return;
       }
 
       const advance = () => {
+        // Start audio SYNCHRONOUSLY FIRST before any DOM/storage work so iOS/Android
+        // never drop the background audio session between verses!
         playVerse(nx.s, nx.v, { keep: true, bas: !!nx.bas, autoAdvance: true });
         if (document.hidden) {
           pendingViewSync = { s: nx.s, v: nx.v };
@@ -686,14 +610,15 @@
       };
 
       playGapThen(hooks.getGapSec(), advance);
+      if (s && !bas) hooks.onVerseListened(s, v);
     }
 
     /* ---- Core Public Controls ---- */
 
     function playVerse(s, v, opt) {
       opt = opt || {};
+      const el = ensureElement();
       clearTimeout(retryTimer);
-      clearTimeout(preloadTimer);
 
       const myPlayId = ++playId;
       handedPlayId = 0;
@@ -717,47 +642,20 @@
       lastProgressTime = -1;
       lastProgressAt = Date.now();
 
-      const canUsePreloaded =
-        !document.hidden &&
-        opt.autoAdvance &&
-        hooks.getGapSec() === 0 &&
-        nextHowl &&
-        nextUrl === url &&
-        nextHowl.state() === "loaded";
+      // Assign source & start playback IMMEDIATELY on the single <audio> element
+      // (zero silence trimming, zero currentTime seeking -> starts cleanly at 0.000s)
+      assignSource(el, url, false);
+      safePlay(el, url, myPlayId);
 
-      if (canUsePreloaded) {
-        // Instant foreground handoff to the already-buffered Howl
-        const readyHowl = nextHowl;
-        const readySrc = nextSrc;
-        const readyKind = nextKind;
-        nextHowl = null;
-        nextUrl = "";
-        nextSrc = "";
-        nextKind = "";
-
-        unloadCurrent();
-        attachAndPlay(readyHowl, url, readySrc, readyKind, myPlayId, { fromPreload: true });
-      } else {
-        // Single-element LIFO pool path: unload nextHowl first, then currentHowl
-        // so the active unlocked <audio> node is popped back immediately.
-        unloadNext();
-        unloadCurrent();
-        playFresh(url, myPlayId, { preferNetwork: false, directOnly: false });
-      }
-
+      // Everything else runs after el.play() is already kicked off
       startStallWatchdog();
       prefetchAhead(s, v, bas);
 
-      if (!document.hidden) {
-        preloadTimer = setTimeout(() => {
-          if (myPlayId === playId && state.s) prepareNext();
-        }, 600);
-      }
-
       if (!bas) hooks.onSaveListenPos(s, v, reciter.id);
       updateMediaSession(s, v);
+      updateMediaSessionState();
       if (state.onStep) state.onStep(s, v, opt.rep || 1);
-      hooks.onMarkPlaying();
+      if (!document.hidden) hooks.onMarkPlaying();
     }
 
     function playFrom(s, v) {
@@ -774,15 +672,17 @@
     }
 
     function togglePause() {
-      if (!state.s || !currentHowl) return;
-      if (userPaused) {
+      if (!state.s || !audioEl) return;
+      if (userPaused || audioEl.paused) {
         userPaused = false;
         lastProgressAt = Date.now();
-        currentSoundId = currentHowl.play(currentSoundId || undefined);
+        safePlay(audioEl, audioEl.dataset.url || "", playId);
+        updateMediaSessionState();
         hooks.onUIUpdate();
       } else {
         userPaused = true;
-        currentHowl.pause();
+        audioEl.pause();
+        updateMediaSessionState();
         hooks.onUIUpdate();
       }
     }
@@ -802,15 +702,19 @@
       state.queue = null;
       state.onStep = null;
       state.onDone = null;
-      unloadNext();
-      unloadCurrent();
+      if (audioEl) {
+        try { audioEl.pause(); } catch (_) {}
+        audioEl.removeAttribute("src");
+        audioEl.dataset.url = "";
+        audioEl.dataset.kind = "";
+        try { audioEl.load(); } catch (_) {}
+      }
       updateMediaSessionState();
       hooks.onClearUI();
     }
 
     function setReciter(nextReciter) {
       reciter = nextReciter;
-      unloadNext();
       cache.clearAll();
       if (state.s) {
         playVerse(state.s, state.v, { keep: !!state.queue, bas: state.bas });
@@ -901,18 +805,14 @@
       } catch (_) {}
     }
 
-    function updatePositionState(howl) {
+    function updatePositionState(el) {
       if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
-      if (!howl || state.inGap) return;
-      const dur = howl.duration();
-      if (!isFinite(dur) || dur <= 0) return;
-      const pos = howl.seek();
-      const safePos = typeof pos === "number" && isFinite(pos) ? pos : 0;
+      if (!el || !isFinite(el.duration) || el.duration <= 0) return;
       try {
         navigator.mediaSession.setPositionState({
-          duration: dur,
-          playbackRate: 1,
-          position: Math.min(dur, Math.max(0, safePos))
+          duration: el.duration,
+          playbackRate: el.playbackRate || 1,
+          position: Math.min(el.duration, Math.max(0, el.currentTime || 0))
         });
       } catch (_) {}
     }
@@ -920,11 +820,7 @@
     /* ---- Visibility / Wake Synchronization ---- */
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        // Release any preloaded spare Howl so the active <audio> node stays on top
-        unloadNext();
-        return;
-      }
+      if (document.hidden) return;
       if (state.s) {
         if (pendingViewSync) {
           const target = pendingViewSync;
@@ -932,7 +828,6 @@
           hooks.onSyncView(target.s, target.v);
         }
         hooks.onMarkPlaying();
-        setTimeout(prepareNext, 250);
       }
     });
 

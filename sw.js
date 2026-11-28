@@ -3,7 +3,7 @@
    Quran text, tafsir, fonts: cache first, refreshed in the background.
    Verses audio: cache first, the 250 most recent kept. */
 const V = "v4", SHELL = "shell-" + V, DATA = "data-" + V, AUDIO = "audio-" + V, MAX_AUDIO = 250;
-self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(SHELL).then(c => c.addAll(["./", "vendor/howler.core.min.js", "audio-engine.js"]).catch(() => {}))) });
+self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(SHELL).then(c => c.addAll(["./", "audio-engine.js"]).catch(() => {}))) });
 self.addEventListener("activate", e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (![SHELL, DATA, AUDIO].includes(k)) await caches.delete(k);
   await self.clients.claim() })()));
@@ -15,7 +15,7 @@ self.addEventListener("fetch", e => {
   if (req.mode === "navigate") {
     e.respondWith((async () => { try { const r = await fetch(req); if (r.ok) (await caches.open(SHELL)).put("./", r.clone()); return r }
       catch (err) { return (await caches.match("./")) || Response.error() } })()); return }
-  if (p.endsWith("/audio-engine.js") || p === "/audio-engine.js" || p.endsWith("/vendor/howler.core.min.js") || p === "/vendor/howler.core.min.js") {
+  if (p.endsWith("/audio-engine.js") || p === "/audio-engine.js") {
     e.respondWith((async () => { try { const r = await fetch(req); if (r.ok) (await caches.open(SHELL)).put(req, r.clone()); return r }
       catch (err) { return (await caches.match(req)) || Response.error() } })()); return }
   if (p.startsWith("/audio/")) { if (req.headers.has("range")) return; /* media element streaming: leave it to the network */

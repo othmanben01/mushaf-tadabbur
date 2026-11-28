@@ -34,15 +34,6 @@
       ]
     },
     {
-      "source": "/vendor/(.*)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=31536000, immutable"
-        }
-      ]
-    },
-    {
       "source": "/(s|tm|ts|tk|fonts|m1|qf)/(.*)",
       "headers": [
         {
