@@ -1934,7 +1934,9 @@ try{if(STANDALONE&&"serviceWorker" in navigator&&/\.vercel\.app$|^localhost$/.te
 
 /* ---------- Home-screen install: no Safari bars, full-screen mushaf ---------- */
 const isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
-const isInstalled=()=>navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
+const isNativeApp=()=>!!(window.Capacitor&&typeof window.Capacitor.isNativePlatform==="function"&&window.Capacitor.isNativePlatform());
+const isInstalled=()=>isNativeApp()||navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
+if(isNativeApp()){const mi=$("#mInstall");if(mi)mi.hidden=true;}
 let installEvt=null;addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEvt=e;if(!current&&!curPage&&!location.hash)installCard()});
 /* the home-screen app has its own storage on iPhone: the address it is added with carries this browser's progress and settings */
 function carryData(){try{const d={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith("mt_")&&k!=="mt_owner"&&k!=="mt_counted"&&k!=="mt_cday")d[k]=localStorage.getItem(k)}
