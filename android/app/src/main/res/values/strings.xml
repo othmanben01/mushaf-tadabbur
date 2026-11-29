@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">مصحف التدبر</string>
-    <string name="title_activity_main">مصحف التدبر</string>
-    <string name="package_name">app.mushaftadabbur.quran</string>
-    <string name="custom_url_scheme">app.mushaftadabbur.quran</string>
-</resources>

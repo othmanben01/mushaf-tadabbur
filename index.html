@@ -193,12 +193,16 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .juzs button:hover{border-color:var(--gold);color:var(--gold-strong)}
 
 /* Page (mushaf) view: one printed page that fits the screen, text auto-sized to fill it */
-html.pagemode,html.pagemode body{overflow:hidden;overscroll-behavior:none}
+html.pagemode,html.pagemode body{overflow:hidden;overscroll-behavior:none;height:100%}
+html.pagemode{padding-top:0!important;padding-bottom:0!important}
+html.pagemode body::before{display:none}
+html.pagemode .bar{top:0;padding-top:env(safe-area-inset-top,0px)}
+html.pagemode .pview{padding-block:4px 0;padding-left:max(6px,env(safe-area-inset-left,0px));padding-right:max(6px,env(safe-area-inset-right,0px));touch-action:pan-y}
 .pview{padding-block:8px 0;touch-action:pan-y}
 .mpage{position:relative;margin:0 auto;background:var(--surface);border:1.5px solid var(--gold);border-radius:6px;padding:4px;box-shadow:0 1px 0 var(--line),0 10px 30px -18px rgba(0,0,0,.35)}
 .mpage::before,.mpage::after{content:"";position:absolute;width:9px;height:9px;background:var(--gold);transform:rotate(45deg);top:-5px;left:50%;margin-left:-4.5px}
 .mpage::after{top:auto;bottom:-5px}
-.mpage-in{height:100%;border:1px solid color-mix(in srgb,var(--gold) 50%,transparent);border-radius:3px;padding:6px 12px 4px;display:flex;flex-direction:column}
+.mpage-in{height:100%;border:1px solid color-mix(in srgb,var(--gold) 50%,transparent);border-radius:3px;padding:4px 8px 3px;display:flex;flex-direction:column}
 .phead{flex:none;display:flex;justify-content:space-between;align-items:center;gap:10px;padding-bottom:4px;border-bottom:1px solid color-mix(in srgb,var(--gold) 40%,transparent);font-family:var(--f-head);font-size:.8rem;color:var(--muted)}
 .phead .ps{font-family:var(--f-quran);font-size:1.05rem;color:var(--ink)}
 .phead .pj{text-align:left}
@@ -335,7 +339,7 @@ html.pagemode .top{display:none}
 .sverse{font-family:var(--f-quran);font-size:1.35rem;line-height:2.1;margin:6px 0 8px;max-height:30vh;overflow-y:auto}
 .sheet .vbar{grid-template-columns:repeat(5,minmax(0,1fr));opacity:1}
 /* Mini player */
-:root{--pl:0px}
+:root{--pl:0px;--sab:env(safe-area-inset-bottom,0px)}
 .player{position:fixed;inset:auto 0 0 0;z-index:18;background:var(--solid);color:var(--solid-ink);border-top:1.5px solid var(--gold);
   padding-bottom:env(safe-area-inset-bottom,0px)}
 .player .wrap{display:flex;align-items:center;gap:8px;padding-block:8px}
@@ -1146,17 +1150,29 @@ async function renderPage(p){
 /* Size the page to the screen like a printed page, then fit the text to fill it */
 function fitPage(){
   const mp=$("#mpage"),body=$("#pbody");if(!mp||!body)return;
-  const cs=getComputedStyle(document.documentElement);const padB=parseFloat(cs.paddingBottom)||0;
-  const top=$(".bar").getBoundingClientRect().bottom;
-  const pl=$("#player").hidden?0:$("#player").offsetHeight;
-  const h=Math.max(360,Math.floor(window.innerHeight-top-padB-16-pl));
-  mp.style.height=h+"px";mp.style.maxWidth=Math.round(Math.max(300,h*0.7))+"px";
+  const vh=(window.visualViewport&&window.visualViewport.height)||window.innerHeight;
+  const top=Math.max(0,$(".bar").getBoundingClientRect().bottom);
+  const plEl=$("#player");
+  const hasPl=plEl&&!plEl.hidden&&plEl.offsetHeight>0;
+  let bottomEdge=vh;
+  if(hasPl){
+    const plTop=plEl.getBoundingClientRect().top;
+    bottomEdge=plTop>top+120?plTop:(vh-plEl.offsetHeight);
+  }else{
+    const safeB=parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sab"))||0;
+    bottomEdge=vh-safeB;
+  }
+  const h=Math.max(360,Math.floor(bottomEdge-top-10));
+  mp.style.height=h+"px";
+  mp.style.maxWidth=(window.innerWidth<=520)?"100%":Math.round(Math.max(340,h*0.74))+"px";
   if(body.classList.contains("isqpc")){fitQPC();return}
   let lo=12,hi=34;
   for(let i=0;i<10;i++){const mid=(lo+hi)/2;body.style.fontSize=mid+"px";if(body.scrollHeight<=body.clientHeight+1)lo=mid;else hi=mid}
   body.style.fontSize=lo.toFixed(2)+"px";
 }
-let fitT=null;addEventListener("resize",()=>{clearTimeout(fitT);fitT=setTimeout(()=>{if(curPage)fitPage()},150)});
+let fitT=null;const onFitResize=()=>{clearTimeout(fitT);fitT=setTimeout(()=>{if(curPage)fitPage()},120)};
+addEventListener("resize",onFitResize);
+if(window.visualViewport)window.visualViewport.addEventListener("resize",onFitResize);
 /* Long press on a verse opens its actions */
 function bindLongPress(root){
   let timer=null,x=0,y=0,el=null;
@@ -1934,9 +1950,7 @@ try{if(STANDALONE&&"serviceWorker" in navigator&&/\.vercel\.app$|^localhost$/.te
 
 /* ---------- Home-screen install: no Safari bars, full-screen mushaf ---------- */
 const isIOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
-const isNativeApp=()=>!!(window.Capacitor&&typeof window.Capacitor.isNativePlatform==="function"&&window.Capacitor.isNativePlatform());
-const isInstalled=()=>isNativeApp()||navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
-if(isNativeApp()){const mi=$("#mInstall");if(mi)mi.hidden=true;}
+const isInstalled=()=>navigator.standalone===true||matchMedia("(display-mode: standalone)").matches;
 let installEvt=null;addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEvt=e;if(!current&&!curPage&&!location.hash)installCard()});
 /* the home-screen app has its own storage on iPhone: the address it is added with carries this browser's progress and settings */
 function carryData(){try{const d={};for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.startsWith("mt_")&&k!=="mt_owner"&&k!=="mt_counted"&&k!=="mt_cday")d[k]=localStorage.getItem(k)}
