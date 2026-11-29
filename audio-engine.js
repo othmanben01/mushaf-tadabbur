@@ -566,9 +566,9 @@
     }
 
     function effectivePlayDur(entry) {
-      const gap = hooks.getGapSec();
-      const trim = gap > 0 ? Math.max(0, entry.tail - 0.1) : entry.tail;
-      return Math.max(0.25, entry.buffer.duration - trim);
+      // Play 100% of the decoded verse (0.000s -> full duration) so no opening
+      // or closing letters/echoes are ever cut off on any reciter.
+      return Math.max(0.25, entry.buffer.duration);
     }
 
     /* ---- Node Builder (Clean 0.000s Start + Silky 12 ms Fade-Out When Trimmed) ---- */
@@ -679,7 +679,7 @@
       };
     }
 
-    function activateDecodedVerse(entry, url, offset, myPlayId) {
+    async function activateDecodedVerse(entry, url, offset, myPlayId) {
       if (myPlayId !== playId || !state.s || userPaused) return;
       const ctx = ensureAudioContext();
       if (!ctx) {
@@ -690,9 +690,14 @@
       stopFallbackEl();
       stopActiveWebAudio();
       startAnchor();
+      if (ctx.state !== "running") {
+        try { await ctx.resume(); } catch (_) {}
+        if (myPlayId !== playId || !state.s || userPaused) return;
+      }
       setBuffering(false);
 
-      const startAt = ctx.currentTime + 0.005;
+      // 50 ms hardware cushion on fresh start prevents speaker/Bluetooth wake-up from clipping the first letters
+      const startAt = ctx.currentTime + (offset === 0 ? 0.05 : 0.01);
       const built = buildPlayableNode(ctx, entry, offset, startAt);
       activeEntry = {
         url,
