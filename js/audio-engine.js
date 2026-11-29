@@ -62,9 +62,6 @@
   const GAPS = [0, 0.3, 0.6, 1, 2];
 
   const CONFIG = {
-    KEEP_OUT: 0.09,          // 90 ms safety margin after last audible voice
-    MIN_TAIL_TRIM: 0.08,     // Ignore tiny trailing silences under 80 ms
-    FADE_OUT_SEC: 0.012,     // 12 ms smooth fade-out when trimming tail (zero click)
     PREFETCH_RAW: 14,        // Compressed MP3s prefetched ahead into RAM (~1.5 MB)
     PREFETCH_DECODE: 3,      // Upcoming verses pre-decoded as PCM AudioBuffers
     MAX_RAW_CACHE: 24,       // Max raw compressed MP3 ArrayBuffers in RAM
@@ -112,47 +109,6 @@
       anchorWavUrl = URL.createObjectURL(createSilentWavBlob(10));
     }
     return anchorWavUrl;
-  }
-
-  /**
-   * Measures ONLY dead trailing silence at the END of a decoded AudioBuffer.
-   * Conservative -36 dB threshold + KEEP_OUT (90 ms) safety tail.
-   * NEVER touches or trims the beginning of a verse.
-   */
-  function detectTrailingSilence(audioBuf) {
-    const samples = audioBuf.getChannelData(0);
-    const sampleRate = audioBuf.sampleRate;
-    const win = Math.max(1, Math.round(sampleRate * 0.01)); // 10 ms windows
-    const count = Math.floor(samples.length / win);
-    if (count < 20) return 0;
-
-    const rms = new Float32Array(count);
-    let peak = 0;
-    for (let i = 0; i < count; i++) {
-      let sumSq = 0;
-      for (let j = i * win, end = j + win; j < end; j++) {
-        sumSq += samples[j] * samples[j];
-      }
-      const v = Math.sqrt(sumSq / win);
-      rms[i] = v;
-      if (v > peak) peak = v;
-    }
-    if (peak < 0.005) return 0;
-
-    const sorted = Array.from(rms).sort((a, b) => a - b);
-    const noise = sorted[Math.floor(count * 0.1)];
-    const threshold = Math.max(0.004, peak * 0.015, noise * 2.2);
-
-    let endWin = count - 1;
-    while (endWin > 10 && rms[endWin] < threshold) {
-      endWin--;
-    }
-
-    const totalSec = samples.length / sampleRate;
-    const voiceEndSec = ((endWin + 1) * win) / sampleRate;
-    const trimmable = totalSec - voiceEndSec - CONFIG.KEEP_OUT;
-    if (trimmable < CONFIG.MIN_TAIL_TRIM) return 0;
-    return Math.min(trimmable, Math.max(0, totalSec - 0.5));
   }
 
   function configureAudioSession() {
@@ -295,10 +251,7 @@
         const audioBuf = await decodeArrayBuffer(ctx, ab);
         decodePending.delete(url);
         if (!audioBuf) return null;
-        const entry = {
-          buffer: audioBuf,
-          tail: detectTrailingSilence(audioBuf)
-        };
+        const entry = { buffer: audioBuf };
         decodedMap.set(url, entry);
         evictMap(decodedMap, CONFIG.MAX_DECODED_CACHE, opts.getProtectedUrls());
         return entry;
@@ -571,28 +524,20 @@
       return Math.max(0.25, entry.buffer.duration);
     }
 
-    /* ---- Node Builder (Clean 0.000s Start + Silky 12 ms Fade-Out When Trimmed) ---- */
+    /* ---- Node Builder (Clean 0.000s Start -> Full Unclipped Duration) ---- */
 
     function buildPlayableNode(ctx, entry, offset, startTime) {
       const fullDur = effectivePlayDur(entry);
       const safeOffset = Math.max(0, Math.min(offset, fullDur - 0.05));
       const remaining = Math.max(0.05, fullDur - safeOffset);
-      const trimmed = fullDur < entry.buffer.duration - 0.02;
 
       const source = ctx.createBufferSource();
       source.buffer = entry.buffer;
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(1, startTime);
 
-      if (trimmed && remaining > CONFIG.FADE_OUT_SEC * 2) {
-        const fadeStart = startTime + remaining - CONFIG.FADE_OUT_SEC;
-        gain.gain.setValueAtTime(1, fadeStart);
-        gain.gain.linearRampToValueAtTime(0.0001, startTime + remaining);
-      }
-
       source.connect(gain);
       gain.connect(ctx.destination);
-      // Strictly starts at `safeOffset` (0.000s for new verses) for exact `remaining` duration
       source.start(startTime, safeOffset, remaining);
 
       return { source, gain, playDur: fullDur, remaining, startTime: startTime - safeOffset };

@@ -25,7 +25,7 @@
       ]
     },
     {
-      "source": "/audio-engine.js",
+      "source": "/(css|js)/(.*)",
       "headers": [
         {
           "key": "Cache-Control",

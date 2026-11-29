@@ -26,12 +26,16 @@ Ouvre l'adresse GitHub Pages du projet. Sur téléphone, ajoute-la à l'écran d
 
 | Dossier / fichier | Contenu |
 |---|---|
-| `index.html` | L'application complète (HTML, CSS, JavaScript) |
+| `index.html` | Structure HTML de l'application (PWA) |
+| `css/app.css` | Styles complets (thèmes clair/sombre, Mushaf, Hifz, lecteur) |
+| `js/quran-data.js` | Métadonnées des 114 sourates, 604 pages, juz' et hizb |
+| `js/audio-engine.js` | Moteur de récitation Web Audio API + continuité écran verrouillé |
+| `js/app.js` | Logique applicative (lecture, tafsir, recherche, Hifz, statistiques) |
+| `sw.js` | Service Worker (cache hors-ligne PWA) |
 | `s/` | Texte arabe de chaque sourate |
-| `tm/` | Tafsir Al-Muyassar |
-| `ts/` | Tafsir As-Sa'di |
-| `tk/` | Tafsir Ibn Kathir |
-| `quran.json` | Texte complet, utilisé pour la recherche |
+| `tm/`, `ts/`, `tk/` | Tafsirs Al-Muyassar, As-Sa'di et Ibn Kathir |
+| `m1/`, `qf/` | Mise en page et polices KFGQPC V1 du Mushaf de Médine |
+| `quran.json` | Texte complet utilisé pour la recherche |
 
 ## Sources
 
