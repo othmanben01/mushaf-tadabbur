@@ -34,15 +34,6 @@
       ]
     },
     {
-      "source": "/styles.css",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-cache"
-        }
-      ]
-    },
-    {
       "source": "/(s|tm|ts|tk|fonts|m1|qf)/(.*)",
       "headers": [
         {
