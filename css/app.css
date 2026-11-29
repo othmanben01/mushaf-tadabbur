@@ -174,11 +174,12 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .juzs button:hover{border-color:var(--gold);color:var(--gold-strong)}
 
 /* Page (mushaf) view: one printed page that fits the screen, text auto-sized to fill it */
-html.pagemode,html.pagemode body{overflow:hidden;overscroll-behavior:none;height:100%}
+html.pagemode,html.pagemode body{overflow:hidden;overscroll-behavior:none;min-height:100%;height:100dvh}
 html.pagemode{padding-top:0!important;padding-bottom:0!important}
 html.pagemode body::before{display:none}
 html.pagemode .bar{top:0;padding-top:env(safe-area-inset-top,0px)}
-html.pagemode .pview{padding-block:4px 0;padding-left:max(6px,env(safe-area-inset-left,0px));padding-right:max(6px,env(safe-area-inset-right,0px));touch-action:pan-y}
+html.pagemode .bar .wrap{padding-block:5px}
+html.pagemode .pview{padding-block:3px 0;padding-left:max(5px,env(safe-area-inset-left,0px));padding-right:max(5px,env(safe-area-inset-right,0px));touch-action:pan-y}
 .pview{padding-block:8px 0;touch-action:pan-y}
 .mpage{position:relative;margin:0 auto;background:var(--surface);border:1.5px solid var(--gold);border-radius:6px;padding:4px;box-shadow:0 1px 0 var(--line),0 10px 30px -18px rgba(0,0,0,.35)}
 .mpage::before,.mpage::after{content:"";position:absolute;width:9px;height:9px;background:var(--gold);transform:rotate(45deg);top:-5px;left:50%;margin-left:-4.5px}
@@ -323,7 +324,7 @@ html.pagemode .top{display:none}
 :root{--pl:0px;--sab:env(safe-area-inset-bottom,0px)}
 .player{position:fixed;inset:auto 0 0 0;z-index:18;background:var(--solid);color:var(--solid-ink);border-top:1.5px solid var(--gold);
   padding-bottom:env(safe-area-inset-bottom,0px)}
-.player .wrap{display:flex;align-items:center;gap:8px;padding-block:8px}
+.player .wrap{display:flex;align-items:center;gap:8px;padding-block:6px}
 .pbtn{flex:none;width:38px;height:38px;border-radius:50%;border:1px solid var(--gold);background:none;color:var(--solid-ink);display:grid;place-items:center}
 .pbtn.main{background:var(--gold);color:#111;border-color:var(--gold)}
 .pbtn svg{width:16px;height:16px;stroke:currentColor;fill:currentColor;stroke-width:1.8}
