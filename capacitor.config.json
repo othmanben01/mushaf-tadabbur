@@ -1,0 +1,20 @@
+{
+  "appId": "app.mushaftadabbur.quran",
+  "appName": "مصحف التدبر",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchAutoHide": true,
+      "backgroundColor": "#0d0d0c",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#0d0d0c"
+    }
+  }
+}
