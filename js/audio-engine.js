@@ -282,6 +282,11 @@
       decodePending.clear();
     }
 
+    function clearDecoded() {
+      decodedMap.clear();
+      decodePending.clear();
+    }
+
     return {
       hasRaw: (url) => rawMap.has(url),
       hasDecoded: (url) => decodedMap.has(url),
@@ -290,6 +295,7 @@
       getDecoded,
       getFallbackNetworkUrl,
       invalidate,
+      clearDecoded,
       clearAll
     };
   }
@@ -311,7 +317,7 @@
     // Web Audio core
     let audioCtx = null;
     let anchorEl = null;
-    let suppressAnchorEvents = false;
+    let anchorSuppressUntil = 0;
 
     // Currently active Web Audio verse playback
     let activeEntry = null;    // { url, buffer, tail, playDur, startTime, source, gain }
@@ -414,11 +420,11 @@
 
       // Sync hardware / lock-screen / headphone pause & play events with our engine
       el.addEventListener("pause", () => {
-        if (suppressAnchorEvents || !state.s || usingFallback || userPaused) return;
+        if (Date.now() < anchorSuppressUntil || !state.s || usingFallback || userPaused) return;
         pauseInternal();
       });
       el.addEventListener("play", () => {
-        if (suppressAnchorEvents || !state.s || usingFallback || !userPaused) return;
+        if (Date.now() < anchorSuppressUntil || !state.s || usingFallback || !userPaused) return;
         resumeInternal();
       });
 
@@ -430,20 +436,28 @@
     function startAnchor() {
       const el = ensureAnchor();
       if (!el.paused) return;
-      suppressAnchorEvents = true;
+      anchorSuppressUntil = Date.now() + 500;
       const p = el.play();
-      if (p && typeof p.then === "function") {
-        p.then(() => { suppressAnchorEvents = false; }, () => { suppressAnchorEvents = false; });
-      } else {
-        suppressAnchorEvents = false;
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {});
       }
     }
 
     function pauseAnchor() {
       if (!anchorEl || anchorEl.paused) return;
-      suppressAnchorEvents = true;
+      anchorSuppressUntil = Date.now() + 500;
       try { anchorEl.pause(); } catch (_) {}
-      suppressAnchorEvents = false;
+    }
+
+    function resetBrokenAudioContext() {
+      const old = audioCtx;
+      audioCtx = null;
+      if (old) {
+        try { old.onstatechange = null; } catch (_) {}
+        try { old.close(); } catch (_) {}
+      }
+      store.clearDecoded();
+      return ensureAudioContext();
     }
 
     /* ---- Web Audio Node Cleanup Helpers (Zero Echo / Zero Overlap) ---- */
@@ -626,7 +640,7 @@
 
     async function activateDecodedVerse(entry, url, offset, myPlayId) {
       if (myPlayId !== playId || !state.s || userPaused) return;
-      const ctx = ensureAudioContext();
+      let ctx = ensureAudioContext();
       if (!ctx) {
         playViaFallback(url, myPlayId);
         return;
@@ -636,8 +650,20 @@
       stopActiveWebAudio();
       startAnchor();
       if (ctx.state !== "running") {
-        try { await ctx.resume(); } catch (_) {}
+        // Race resume() against 350ms timeout: iOS WebKit can hang resume() after long pause/interruption
+        await Promise.race([
+          Promise.resolve().then(() => ctx.resume()).catch(() => {}),
+          new Promise((r) => setTimeout(r, 350))
+        ]);
         if (myPlayId !== playId || !state.s || userPaused) return;
+        if (ctx.state !== "running") {
+          ctx = resetBrokenAudioContext();
+          if (!ctx) { playViaFallback(url, myPlayId); return; }
+          const fresh = await store.getDecoded(url);
+          if (myPlayId !== playId || !state.s || userPaused) return;
+          if (!fresh) { playViaFallback(url, myPlayId); return; }
+          entry = fresh;
+        }
       }
       setBuffering(false);
 
@@ -955,7 +981,8 @@
         try { fallbackEl.pause(); } catch (_) {}
       } else {
         if (activeEntry && audioCtx) {
-          pausedOffset = Math.max(0, Math.min(activeEntry.playDur - 0.05, audioCtx.currentTime - activeEntry.startTime));
+          const rawOff = Math.max(0, audioCtx.currentTime - activeEntry.startTime);
+          pausedOffset = rawOff >= activeEntry.playDur - 0.2 ? 0 : rawOff;
         }
         stopActiveWebAudio();
         pauseAnchor();
@@ -979,6 +1006,8 @@
       const myPlayId = ++playId;
       ensureAudioContext();
       startAnchor();
+      updateMediaSessionState();
+      hooks.onUIUpdate();
 
       const cached = store.peekDecoded(url);
       if (cached) {
