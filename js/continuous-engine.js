@@ -548,20 +548,17 @@
       on("seekforward", null);
       on("stop", stop);
     }
+    let handlersBound = false;
     function updateMediaSession(s, v) {
       if (!("mediaSession" in navigator)) return;
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: `سورة ${hooks.getSurahName(s)}، الآية ${v}`,
           artist: reciter.name,
-          album: "مصحف التدبر",
-          artwork: [
-            { src: new URL("apple-touch-icon.png", location.href).href, sizes: "180x180", type: "image/png" },
-            { src: new URL("icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }
-          ]
+          album: "مصحف التدبر"
         });
       } catch (_) {}
-      bindMediaHandlers();
+      if (!handlersBound) { handlersBound = true; bindMediaHandlers(); }
     }
     function updateMediaSessionState() {
       if (!("mediaSession" in navigator)) return;
