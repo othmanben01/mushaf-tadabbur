@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>مختبر الصوت</title>
+<style>
+:root{--bg:#f7f3ea;--card:#fffdf8;--ink:#2b2418;--mute:#8a7d66;--gold:#b08c3a;--rd:rgba(176,140,58,.28);--line:#e6dcc6}
+@media (prefers-color-scheme:dark){:root{--bg:#14120d;--card:#1d1a13;--ink:#efe6d2;--mute:#a39572;--gold:#d6b46a;--rd:rgba(214,180,106,.30);--line:#3a3222;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,system-ui,sans-serif;padding:max(14px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 140px max(14px,env(safe-area-inset-left))}
+h1{font-size:1.15rem;margin:0 0 4px}
+.note{color:var(--mute);font-size:.85rem;margin:0 0 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+select{flex:1;min-width:0}
+button.main{background:var(--gold);border-color:var(--gold);color:#fff;font-weight:600}
+button:disabled{opacity:.5}
+#stat{font-size:.82rem;color:var(--mute);margin:6px 0 12px;white-space:pre-line}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-bottom:12px}
+.bar i{display:block;height:100%;width:0;background:var(--gold);transition:width .2s}
+#verses{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-family:"Amiri Quran","Amiri",serif;font-size:1.45rem;line-height:2.3}
+#verses span{border-radius:6px;padding:0 2px;cursor:pointer}
+#verses span.now{background:var(--rd)}
+#verses b{font-family:system-ui;font-size:.8rem;color:var(--gold);margin:0 4px}
+.dock{position:fixed;inset:auto 0 0 0;background:var(--card);border-top:1px solid var(--line);padding:10px max(14px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));display:flex;gap:8px;align-items:center}
+.dock .what{flex:1;min-width:0;font-size:.9rem}
+</style>
+</head>
+<body>
+<h1>مختبر الصوت — ملف واحد متصل</h1>
+<p class="note">صفحة تجربة فقط، لا تغيّر شيئًا في التطبيق. تُحمَّل آيات السورة، يُقص صمت البداية والنهاية، ثم تُلصق في ملف صوتي واحد يشغّله مشغّل واحد، بلا أي فاصل بين الآيات.</p>
+
+<div class="row">
+  <select id="surah"></select>
+  <select id="reciter"></select>
+</div>
+<div class="row">
+  <button class="main" id="build">تجهيز وتشغيل</button>
+  <button id="toggle" disabled>إيقاف مؤقت</button>
+</div>
+<div class="bar"><i id="prog"></i></div>
+<div id="stat">اختر سورة وقارئًا ثم اضغط «تجهيز وتشغيل».</div>
+<div id="verses"></div>
+
+<div class="dock">
+  <button id="prev" disabled>◀ السابقة</button>
+  <div class="what" id="what">—</div>
+  <button id="next" disabled>التالية ▶</button>
+</div>
+
+<audio id="player" preload="auto" playsinline></audio>
+
+<script src="js/quran-data.js"></script>
+<script src="js/audio-engine.js"></script>
+<script>
+"use strict";
+/* ---------------------------------------------------------------------------------------------
+   Audio lab (admin test page, not linked from the app).
+   Idea: download every verse of the surah, cut the silence at the start and the end of each one,
+   glue them into ONE continuous WAV file and play it with ONE <audio> player.
+   No Web Audio playback, no silent anchor, no file switch between verses -> no gap and nothing that
+   can make Bluetooth stutter. The verse being recited is found from the player's position.
+   Long surahs are split into parts of at most 8 minutes (one tiny switch every 8 minutes).
+   --------------------------------------------------------------------------------------------- */
+const $=s=>document.querySelector(s);
+const RECITERS=window.MushafAudio.RECITERS;
+const SR=24000;                 // rate of the glued file (voice, mono): 8 min = about 23 MB
+const KEEP_IN=.04,KEEP_OUT=.025; // seconds kept before and after the voice (same as the app)
+const PART_MAX=8*60;            // seconds per glued part
+const pad3=n=>String(n).padStart(3,"0");
+const an=n=>String(n).replace(/\d/g,d=>"٠١٢٣٤٥٦٧٨٩"[d]);
+const el=$("#player");
+
+/* ---- choices ---- */
+META.forEach(m=>$("#surah").insertAdjacentHTML("beforeend",`<option value="${m[0]}">${an(m[0])}. ${m[1]}</option>`));
+RECITERS.forEach(r=>$("#reciter").insertAdjacentHTML("beforeend",`<option value="${r.id}">${r.name}</option>`));
+try{$("#surah").value=localStorage.getItem("lab_s")||"103";$("#reciter").value=localStorage.getItem("lab_r")||"ghamdi"}catch(e){}
+
+/* ---- download (same path as the app: the site's /audio proxy, then EveryAyah directly) ---- */
+async function getMp3(dir,s,v){
+  const name=dir+"/"+pad3(s)+pad3(v)+".mp3";
+  for(const url of ["/audio/"+name,"https://everyayah.com/data/"+name]){
+    try{const r=await fetch(url);const ct=(r.headers.get("content-type")||"");if(r.ok&&/audio|octet/.test(ct)){const ab=await r.arrayBuffer();if(ab.byteLength>128)return ab}}catch(e){}
+  }
+  throw new Error("download "+name);
+}
+/* ---- decode offline (nothing plays) at the glued file's rate ---- */
+function decode(ab){
+  return new Promise((ok,ko)=>{
+    const C=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+    const ctx=new C(1,SR,SR);
+    const p=ctx.decodeAudioData(ab,b=>ok(b.getChannelData(0)),ko);
+    if(p&&p.then)p.then(b=>ok(b.getChannelData(0)),()=>{});
+  });
+}
+/* ---- where the voice starts (loudness in 10 ms pieces vs this recording's peak) and ends ---- */
+function voiceBounds(d){
+  const W=Math.round(SR*.01),n=Math.floor(d.length/W),rms=new Float32Array(n);let peak=0;
+  for(let i=0;i<n;i++){let q=0;for(let j=i*W,e=j+W;j<e;j++)q+=d[j]*d[j];rms[i]=Math.sqrt(q/W);if(rms[i]>peak)peak=rms[i]}
+  if(!n||peak<.003)return [0,d.length];
+  const noise=Array.from(rms).sort((a,b)=>a-b)[Math.floor(n*.1)];
+  const thr=Math.max(.006,peak*.1,noise*3),soft=Math.max(thr*.35,noise*1.6);
+  let i=0;while(i<n-1&&!(rms[i]>thr&&rms[i+1]>thr))i++;for(let g=0;g<8&&i>0&&rms[i-1]>soft;g++)i--;
+  let b=d.length-1;while(b>i*W&&Math.abs(d[b])<.02)b-=Math.max(1,Math.floor(SR/1000));
+  return [Math.max(0,i*W-Math.round(KEEP_IN*SR)),Math.min(d.length,b+Math.round(KEEP_OUT*SR))];
+}
+/* ---- glue trimmed verses into one 16-bit WAV ---- */
+function wav(segments){
+  const n=segments.reduce((t,x)=>t+(x.to-x.from),0);
+  const buf=new ArrayBuffer(44+n*2),v=new DataView(buf),w=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
+  w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVEfmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,SR,true);v.setUint32(28,SR*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+  let o=44;for(const x of segments){const d=x.data;for(let i=x.from;i<x.to;i++){const s=Math.max(-1,Math.min(1,d[i]));v.setInt16(o,s<0?s*32768:s*32767,true);o+=2}}
+  return new Blob([buf],{type:"audio/wav"});
+}
+
+/* ---- state ---- */
+let items=[];   // [{s,v,bas,data,from,to,dur}]
+let parts=[];   // [{first,last,url,starts:[seconds of each verse inside the part]}]
+let part=-1,cur=-1,busy=false,pendingSeek=null;
+
+async function build(){
+  if(busy)return;busy=true;
+  const s=+$("#surah").value,rc=RECITERS.find(r=>r.id===$("#reciter").value);
+  try{localStorage.setItem("lab_s",s);localStorage.setItem("lab_r",rc.id)}catch(e){}
+  el.pause();parts.forEach(p=>URL.revokeObjectURL(p.url));parts=[];items=[];part=cur=-1;
+  $("#build").disabled=true;$("#toggle").disabled=$("#prev").disabled=$("#next").disabled=true;
+  const count=META[s-1][4],t0=performance.now();
+  /* verse list for the page */
+  const txt=await (await fetch("s/"+s+".json")).json();
+  $("#verses").innerHTML=txt.v.map((t,i)=>`<span data-i="${i}">${t}</span><b>${an(i+1)}</b>`).join(" ");
+  /* sequence: basmala (1:1 of this reciter) before every surah except 1 and 9 */
+  const seq=[];if(s!==1&&s!==9)seq.push({s:1,v:1,bas:true});for(let v=1;v<=count;v++)seq.push({s,v,bas:false});
+  /* download + decode, 4 at a time, in order */
+  let done=0;const stat=m=>$("#stat").textContent=m;
+  const res=new Array(seq.length);let next=0;
+  async function worker(){while(next<seq.length){const k=next++;const it=seq[k];
+    const data=await decode(await getMp3(rc.dir,it.s,it.v));const [from,to]=voiceBounds(data);
+    res[k]={...it,data,from,to,dur:(to-from)/SR};done++;$("#prog").style.width=(done/seq.length*100)+"%";stat(`تحميل وقصّ الآيات: ${an(done)} / ${an(seq.length)}`)}}
+  try{await Promise.all([worker(),worker(),worker(),worker()])}
+  catch(e){stat("تعذّر التحميل: "+e.message);busy=false;$("#build").disabled=false;return}
+  items=res;
+  /* parts of at most 8 minutes */
+  let i=0;while(i<items.length){let tot=0,j=i;const starts=[];while(j<items.length&&(j===i||tot+items[j].dur<=PART_MAX)){starts.push(tot);tot+=items[j].dur;j++}
+    parts.push({first:i,last:j-1,starts,dur:tot,url:URL.createObjectURL(wav(items.slice(i,j)))});i=j}
+  const cut=items.reduce((t,x)=>t+(x.data.length-(x.to-x.from))/SR,0),total=parts.reduce((t,p)=>t+p.dur,0);
+  stat(`جاهز في ${(performance.now()-t0)/1000|0} ث · ${an(items.length)} مقطعًا · المدة ${Math.floor(total/60)} د ${Math.round(total%60)} ث · صمت محذوف ${cut.toFixed(1)} ث · ${parts.length>1?an(parts.length)+" أجزاء":"ملف واحد"}`);
+  $("#build").disabled=false;$("#toggle").disabled=$("#prev").disabled=$("#next").disabled=false;busy=false;
+  playAt(0);
+}
+
+/* ---- play / follow ---- */
+function partOf(k){return parts.findIndex(p=>k>=p.first&&k<=p.last)}
+function playAt(k){
+  if(!items.length)return;k=Math.max(0,Math.min(items.length-1,k));
+  const p=partOf(k),off=parts[p].starts[k-parts[p].first]+0.001;
+  if(p!==part){part=p;el.src=parts[p].url;pendingSeek=off;el.load()}else{el.currentTime=off}
+  el.play().catch(()=>{});follow(true);
+}
+el.addEventListener("loadedmetadata",()=>{if(pendingSeek!=null){try{el.currentTime=pendingSeek}catch(e){}pendingSeek=null}});
+el.addEventListener("ended",()=>{if(part<parts.length-1)playAt(parts[part+1].first);else{cur=-1;mark();$("#what").textContent="صدق الله العظيم"}});
+function follow(force){
+  if(part<0)return;const P=parts[part],t=el.currentTime;let k=P.first;
+  for(let j=P.first;j<=P.last;j++){if(P.starts[j-P.first]<=t+0.02)k=j;else break}
+  if(k!==cur||force){cur=k;mark()}
+}
+function mark(){
+  document.querySelectorAll("#verses span.now").forEach(x=>x.classList.remove("now"));
+  const it=items[cur];if(!it){return}
+  const name=META[$("#surah").value-1][1];
+  $("#what").textContent=it.bas?"البسملة":`${name}، الآية ${an(it.v)}`;
+  if(!it.bas){const sp=document.querySelector(`#verses span[data-i="${it.v-1}"]`);if(sp){sp.classList.add("now");if(!document.hidden)sp.scrollIntoView({block:"center",behavior:"smooth"})}}
+  if("mediaSession" in navigator){try{navigator.mediaSession.metadata=new MediaMetadata({title:it.bas?"البسملة":`سورة ${name}، الآية ${it.v}`,artist:RECITERS.find(r=>r.id===$("#reciter").value).name,album:"مختبر الصوت"})}catch(e){}}
+}
+el.addEventListener("timeupdate",()=>follow(false));
+setInterval(()=>{if(!el.paused)follow(false)},120);
+el.addEventListener("play",()=>$("#toggle").textContent="إيقاف مؤقت");
+el.addEventListener("pause",()=>$("#toggle").textContent="تشغيل");
+
+$("#build").onclick=build;
+$("#toggle").onclick=()=>{if(el.paused)el.play().catch(()=>{});else el.pause()};
+$("#next").onclick=()=>playAt(cur+1);
+$("#prev").onclick=()=>playAt(cur-1);
+$("#verses").onclick=e=>{const sp=e.target.closest("span[data-i]");if(!sp||!items.length)return;const v=+sp.dataset.i+1;playAt(items.findIndex(x=>!x.bas&&x.v===v))};
+if("mediaSession" in navigator){const ms=navigator.mediaSession,on=(k,f)=>{try{ms.setActionHandler(k,f)}catch(e){}};
+  on("nexttrack",()=>playAt(cur+1));on("previoustrack",()=>playAt(cur-1));on("play",()=>el.play());on("pause",()=>el.pause())}
+</script>
+</body>
+</html>
