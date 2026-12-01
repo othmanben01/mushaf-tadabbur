@@ -306,17 +306,16 @@
         }
       }
 
-      /* otherwise, as in the lab: first download the WHOLE surah (or the whole memorization list), then play */
+      /* otherwise, as in the lab: download first, then play one glued file.
+         Short surahs are downloaded whole; for a long one (البقرة...) the first 8 minutes are downloaded, then
+         playback starts and the rest keeps downloading while listening (each 8-minute part is ready before it plays). */
       const end = rangeEnd(i);
-      const todo = [...new Set(plan.slice(i, end + 1).map((x) => x.url))].filter((u) => !pcm.has(u) && !fetched.has(u));
-      if (todo.length) {
-        const ok = await downloadAll(todo, mySession);
-        if (mySession !== session) return;
-        if (!ok) {
-          if (hooks.onError) hooks.onError("تعذّر تحميل تلاوة " + reciter.name + ". تحقّق من الاتصال.");
-          stop();
-          return;
-        }
+      const ok = await downloadFirstPart(i, end, mySession);
+      if (mySession !== session) return;
+      if (!ok) {
+        if (hooks.onError) hooks.onError("تعذّر تحميل تلاوة " + reciter.name + ". تحقّق من الاتصال.");
+        stop();
+        return;
       }
 
       /* glue verses from i on, up to 8 minutes (long surahs are played in 8-minute parts, all already downloaded) */
@@ -353,23 +352,35 @@
       return k;
     }
 
-    /* download every file first (4 at a time), showing the progress; the first ones are also prepared */
+    /* download (and prepare) in order, 4 at a time, until 8 minutes of recitation from i are ready, or the range end;
+       the progress shown is the larger of "files of this range" and "minutes of the first part" */
     const fetched = new Set();
-    async function downloadAll(urls, mySession) {
-      let done = 0, failed = false, next = 0;
+    async function downloadFirstPart(i, end, mySession) {
+      const total = end - i + 1;
+      let next = i, failed = false;
+      const readyDur = () => {
+        let t = 0, k = i;
+        while (k <= end && pcm.has(plan[k].url)) { t += pcm.get(plan[k].url).length / SR; k++; }
+        return { t, k };
+      };
+      const enough = () => { const r = readyDur(); return r.k > end || r.t >= PART_MAX; };
+      const progress = () => {
+        const r = readyDur();
+        setLoading(Math.min(99, Math.max(Math.round(((r.k - i) / total) * 100), Math.round((r.t / PART_MAX) * 100))));
+      };
+      if (enough()) return true;
       setLoading(0);
       const worker = async () => {
-        while (next < urls.length && mySession === session && !failed) {
-          const k = next++, u = urls[k];
-          if (k < MAX_PCM - 10) { if (!(await getPcm(u))) failed = true; }
-          else { const ab = (await fetchMp3(u)) || (await fetchMp3(u)); if (!ab) failed = true; }
-          fetched.add(u);
-          done++;
-          setLoading(Math.round((done / urls.length) * 100));
+        while (mySession === session && !failed && next <= end && !enough()) {
+          const k = next++;
+          if (!(await getPcm(plan[k].url))) failed = true;
+          fetched.add(plan[k].url);
+          if (mySession === session) progress();
         }
       };
       await Promise.all([worker(), worker(), worker(), worker()]);
-      return !failed;
+      if (mySession !== session) return false;
+      return !failed || pcm.has(plan[i].url);
     }
     function setLoading(p) {
       if (state.loading === p) return;

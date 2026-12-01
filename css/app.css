@@ -604,3 +604,7 @@ html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
 
 /* Quran text font chosen in settings: the phone's own Arabic script (as in the lab page) */
 :root.qsys{--f-qtext:serif}
+
+/* download progress of the recitation, on the player bar */
+.player.loading::before{content:"";position:absolute;inset:-1.5px auto auto 0;height:3px;width:var(--ld,0%);background:var(--gold);transition:width .3s}
+.player.loading #plWhat{color:var(--gold)}

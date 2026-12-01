@@ -267,8 +267,10 @@ function updatePlayerBar(){
   if(pp&&curPage){const on=player.s&&pageOf(player.s,player.v)===curPage;pp.innerHTML=on&&!audioPaused()?ICON.pause:ICON.play;pp.classList.toggle("here",!!on)}
   if(!player.s){showPlayer(false);return}
   showPlayer(true);
-  $("#plWho").textContent=player.loading!=null?`تحميل السورة… ${an(player.loading)}٪`:reciter.name;
-  $("#plWhat").textContent=`${META[player.s-1][1]}، الآية ${an(player.v)}`;
+  const ld=player.loading;
+  $("#plWho").textContent=ld!=null?`سورة ${META[player.s-1][1]}، الآية ${an(player.v)} · ${reciter.name}`:reciter.name;
+  $("#plWhat").textContent=ld!=null?`جارٍ تحميل التلاوة… ${an(ld)}٪`:`${META[player.s-1][1]}، الآية ${an(player.v)}`;
+  const bar=$("#player");bar.classList.toggle("loading",ld!=null);bar.style.setProperty("--ld",(ld||0)+"%");
   const paused=audioPaused();
   $("#plToggle").innerHTML=paused?PLAY_I:PAUSE_I;
   $("#plToggle").setAttribute("aria-label",paused?"متابعة":"إيقاف مؤقت");
