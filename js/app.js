@@ -196,7 +196,10 @@ function nextPlay(s,v,bas){
   return nx;
 }
 
-const audioEngine=window.MushafAudio.createAudioEngine({
+/* Audio engine: the continuous one (verses glued into one file, one player: clean on the phone and in Bluetooth)
+   by default; the previous Web Audio engine stays available as a fallback (localStorage mt_engine = "ancien"). */
+const useContinuous=!!window.MushafAudio2&&store.get("engine","continu")!=="ancien";
+const audioEngine=(useContinuous?window.MushafAudio2.createContinuousEngine:window.MushafAudio.createAudioEngine)({
   standalone:STANDALONE,
   getReciter:()=>reciter,
   getGapSec:gapSec,
@@ -232,6 +235,7 @@ const msState=()=>audioEngine.updateMediaSessionState();
   $("#plToggle").onclick=()=>togglePause();
   $("#plLoop").onclick=()=>{const on=!loopOn();store.set("plloop",on);updateGapBtn();toast(on?"ستُعاد السورة عند انتهائها":"تنتقل التلاوة إلى السورة التالية")};
   $("#plStop").onclick=()=>stopAudio();
+  if(useContinuous){const c=$("#plCar");if(c)c.hidden=true}
   $("#plCar").onclick=()=>{const on=audioEngine.toggleCarMode();updateGapBtn();toast(on?"وضع السيارة: صوت ثابت عبر البلوتوث":"الوضع العادي")};
   $("#plGap").onclick=()=>{const i=GAPS.indexOf(gapSec());const g=GAPS[(i+1)%GAPS.length];save("gap",g);updateGapBtn();toast("الفاصل بين الآيات: "+gapLabel(g))};
 })();
