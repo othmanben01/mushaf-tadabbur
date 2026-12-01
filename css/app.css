@@ -597,3 +597,6 @@ html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
 .pgap svg{width:15px;height:15px;stroke:var(--gold);fill:none;stroke-width:1.8}
 
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+/* car mode button: clearly lit when on */
+.pcar[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:var(--bg,#fff)}
+.pcar{padding:0 8px}

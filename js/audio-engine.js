@@ -287,7 +287,26 @@
       decodePending.clear();
     }
 
+    const rawObjUrls = new Map(); // url -> blob: URL of the downloaded MP3 (car mode)
+    function rawPlayableUrl(url) {
+      const ab = rawMap.get(url);
+      if (!ab) return null;
+      if (!rawObjUrls.has(url)) {
+        rawObjUrls.set(url, URL.createObjectURL(new Blob([ab], { type: "audio/mpeg" })));
+        // keep only the last few copies
+        while (rawObjUrls.size > 6) {
+          const k = rawObjUrls.keys().next().value;
+          const keep = opts.getProtectedUrls();
+          if (keep.has(k)) break;
+          try { URL.revokeObjectURL(rawObjUrls.get(k)); } catch (_) {}
+          rawObjUrls.delete(k);
+        }
+      }
+      return rawObjUrls.get(url);
+    }
+
     return {
+      rawPlayableUrl,
       hasRaw: (url) => rawMap.has(url),
       hasDecoded: (url) => decodedMap.has(url),
       peekDecoded: (url) => decodedMap.get(url) || null,
@@ -330,6 +349,13 @@
     let fallbackEl = null;
     let usingFallback = false;
 
+    /* CAR MODE (second, separate logic): car / Bluetooth audio stutters with Web Audio + a looping silent
+       anchor. In car mode the engine never opens an AudioContext and never plays the anchor: each verse
+       is played by ONE plain <audio> element, from the copy already downloaded in RAM. The anchor element
+       only stays in the page with its source (not playing), which lets iOS start the next verse with the
+       screen locked. The normal mode is untouched. */
+    const carMode = () => !!(hooks.getCarMode && hooks.getCarMode());
+
     // Live public state (kept compatible with existing UI code)
     const state = {
       a: null,          // anchor/fallback element reference
@@ -356,6 +382,7 @@
         const set = new Set();
         if (activeEntry && activeEntry.url) set.add(activeEntry.url);
         if (scheduledNext && scheduledNext.url) set.add(scheduledNext.url);
+        if (fallbackEl && fallbackEl.dataset.url) set.add(fallbackEl.dataset.url);
         return set;
       }
     });
@@ -611,6 +638,15 @@
 
       const unique = [...new Set(urls)].filter(Boolean);
 
+      if (carMode()) {
+        const todo = unique.filter((u) => !store.hasRaw(u));
+        for (let i = 0; i < todo.length; i += 2) {
+          if (myPlayId !== playId || !state.s) return;
+          await Promise.all(todo.slice(i, i + 2).map((u) => store.fetchRaw(u)));
+        }
+        return;
+      }
+
       // 1. Immediately decode the very next verses so pre-scheduling is ready ASAP
       const toDecode = unique.slice(0, CONFIG.PREFETCH_DECODE);
       for (const u of toDecode) {
@@ -822,6 +858,12 @@
       el.addEventListener("error", () => {
         if (!usingFallback || !state.s || !el.getAttribute("src")) return;
         const url = el.dataset.url;
+        if (url && el.src && el.src.startsWith("blob:")) {
+          el.src = store.getFallbackNetworkUrl(url);
+          el.load();
+          el.play().catch(() => {});
+          return;
+        }
         if (url && el.src && el.src.indexOf("/audio/") > -1) {
           el.pause();
           el.currentTime = 0;
@@ -852,7 +894,7 @@
       el.pause();
       try { el.currentTime = 0; } catch (_) {}
       el.dataset.url = url;
-      el.src = store.getFallbackNetworkUrl(url);
+      el.src = (carMode() && store.rawPlayableUrl(url)) || store.getFallbackNetworkUrl(url);
       el.load();
       el.play().catch(() => {
         if (myPlayId !== playId || !state.s) return;
@@ -890,9 +932,14 @@
       reportProgress(0, 1);
 
       // Unlock AudioContext + looping silent anchor synchronously inside user gesture
-      const ctx = ensureAudioContext();
+      // (car mode: neither; the anchor only sits in the page, silent and paused)
+      const car = carMode();
+      const ctx = car ? null : ensureAudioContext();
       if (ctx) {
         startAnchor();
+      } else if (car) {
+        ensureAnchor();
+        pauseAnchor();
       }
 
       stopFallbackEl();
@@ -914,6 +961,16 @@
 
       // Async fetch + decode path
       setBuffering(true);
+      if (car) {
+        const go = () => {
+          playViaFallback(url, myPlayId);
+          prefetchAhead(s, v, bas, myPlayId);
+        };
+        const gapSec = opt.autoAdvance ? (hooks.getGapSec() || 0) : 0;
+        if (gapSec > 0) retryTimer = setTimeout(() => { if (myPlayId === playId && state.s && !userPaused) go(); }, gapSec * 1000);
+        else go();
+        return;
+      }
       if (!ctx) {
         playViaFallback(url, myPlayId);
         return;
@@ -1156,7 +1213,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       if (state.s) {
-        if (!userPaused && !usingFallback) {
+        if (!userPaused && !usingFallback && !carMode()) {
           ensureAudioContext();
           startAnchor();
         }
@@ -1173,8 +1230,27 @@
       }
     });
 
+    function setCarMode() {
+      if (!state.s) return;
+      const keepPaused = userPaused;
+      stopActiveWebAudio();
+      stopFallbackEl();
+      if (carMode()) {
+        pauseAnchor();
+        if (audioCtx) {
+          const old = audioCtx;
+          audioCtx = null;
+          try { old.onstatechange = null; } catch (_) {}
+          try { old.close(); } catch (_) {}
+          store.clearDecoded();
+        }
+      }
+      if (!keepPaused) playVerse(state.s, state.v, { keep: true, bas: state.bas });
+    }
+
     return {
       state,
+      setCarMode,
       playVerse,
       playFrom,
       playQueue,

@@ -200,6 +200,7 @@ const audioEngine=window.MushafAudio.createAudioEngine({
   standalone:STANDALONE,
   getReciter:()=>reciter,
   getGapSec:gapSec,
+  getCarMode:()=>store.get("carmode",false),
   getNextPlay:nextPlay,
   getSurahName:s=>META[s-1][1],
   getSurahVerseCount:s=>META[s-1][4],
@@ -229,6 +230,7 @@ const msState=()=>audioEngine.updateMediaSessionState();
   $("#plToggle").onclick=()=>togglePause();
   $("#plLoop").onclick=()=>{const on=!loopOn();store.set("plloop",on);updateGapBtn();toast(on?"ستُعاد السورة عند انتهائها":"تنتقل التلاوة إلى السورة التالية")};
   $("#plStop").onclick=()=>stopAudio();
+  $("#plCar").onclick=()=>{const on=!store.get("carmode",false);store.set("carmode",on);updateGapBtn();audioEngine.setCarMode();toast(on?"وضع السيارة: صوت ثابت عبر البلوتوث":"الوضع العادي")};
   $("#plGap").onclick=()=>{const i=GAPS.indexOf(gapSec());const g=GAPS[(i+1)%GAPS.length];save("gap",g);updateGapBtn();toast("الفاصل بين الآيات: "+gapLabel(g))};
 })();
 
@@ -250,6 +252,7 @@ function showPlayer(on){
 }
 function updateGapBtn(){
   const b=$("#plGap");if(b)b.querySelector("span").textContent=gapLabel(gapSec());
+  const c=$("#plCar");if(c)c.setAttribute("aria-pressed",String(!!store.get("carmode",false)));
   const l=$("#plLoop");if(l){const on=loopOn();l.setAttribute("aria-pressed",String(on));l.querySelector("span").textContent=on?"تكرار السورة":"السورة التالية";l.hidden=!!player.queue}
 }
 function updatePlayerBar(){
