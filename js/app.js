@@ -388,7 +388,7 @@ function onVerseClick(e,n,data){
 let swipeDir=0;
 const QL=["","ربع الحزب","نصف الحزب","ثلاثة أرباع الحزب"];
 /* ---------- Madinah mushaf (KFGQPC page fonts V1, 15 lines exactly as printed) ---------- */
-function applyQText(){document.documentElement.classList.toggle("qamiri",store.get("qtext","system")==="amiri")}
+function applyQText(){document.documentElement.classList.toggle("qsys",store.get("qtext","amiri")==="system")}
 applyQText();
 const qpcOn=()=>store.get("pfont","app")==="madinah";
 const QPC={lay:{},font:{}};
@@ -1187,7 +1187,7 @@ function renderPrefs(){
       <div class="row"><span>حجم خط الآيات<small>في وضع «آية بآية»</small></span><div class="stepper"><button type="button" id="pfMinus" aria-label="تصغير">−</button><span id="pfSize">${an(Math.round(qsize/1.75*100))}٪</span><button type="button" id="pfPlus" aria-label="تكبير">+</button></div></div>
       <p class="preview" id="pfPrev">بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ</p>
       <div class="row"><button class="swbtn" type="button" id="pfStrict" role="switch" aria-checked="${store.get("strict",false)}"><span>تسميع صارم<small>لا يُقبل أي خطأ (افتراضيًا يُتسامح مع أخطاء قليلة)</small></span><i class="sw"></i></button></div>
-      <div class="row"><span>خط النص القرآني<small>في عرض الآيات والصفحات بالكلمات المتباعدة</small></span><div class="seg sm" id="pfQText"><button type="button" data-q="system" aria-pressed="${store.get("qtext","system")!=="amiri"}">الخط الافتراضي</button><button type="button" data-q="amiri" aria-pressed="${store.get("qtext","system")==="amiri"}">أميري</button></div></div>
+      <div class="row"><span>خط النص القرآني<small>في عرض الآيات والصفحات بالكلمات المتباعدة</small></span><div class="seg sm" id="pfQText"><button type="button" data-q="amiri" aria-pressed="${store.get("qtext","amiri")!=="system"}">أميري</button><button type="button" data-q="system" aria-pressed="${store.get("qtext","amiri")==="system"}">خط الجهاز</button></div></div>
       ${true?`<div class="row"><span>خط صفحات المصحف<small>مصحف المدينة: الصفحات والأسطر كما في المصحف المطبوع</small></span><div class="seg sm" id="pfFont"><button type="button" data-f="madinah" aria-pressed="${qpcOn()}">مصحف المدينة</button><button type="button" data-f="app" aria-pressed="${!qpcOn()}">كلمات متباعدة</button></div></div>`:""}
       <div class="row"><button class="swbtn" type="button" id="pfSound" role="switch" aria-checked="${ps}"><span>صوت تقليب الصفحة<small>في وضع صفحات المصحف</small></span><i class="sw"></i></button></div>
       <div class="row"><span>الفاصل بين الآيات<small>عند الاستماع إلى التلاوة</small></span><div class="seg sm" id="pfGap">${GAPS.map(g=>`<button type="button" data-g="${g}" aria-pressed="${gapSec()===g}">${g?anD(String(g)):an(0)}</button>`).join("")}</div></div>

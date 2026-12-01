@@ -6,7 +6,7 @@
   --cover:#0d0d0c; --cover-ink:#f6f4ee; --cover-muted:#b9b4a6;
   --solid:#0f0f0f; --solid-ink:#ffffff;
   --f-quran:"Amiri Quran","Amiri","Traditional Arabic",serif;
-  --f-qtext:serif; /* Quran text: the phone's own Arabic script by default (as in the lab page); Amiri in settings */
+  --f-qtext:var(--f-quran); /* Quran text: Amiri by default; the phone's own Arabic script (lab page) in settings */
   --f-body:"Noto Naskh Arabic","Geeza Pro","Arial",sans-serif;
   --f-head:"Amiri","Noto Naskh Arabic",serif;
   --qsize:1.75rem;
@@ -602,5 +602,5 @@ html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
 .pcar[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:var(--bg,#fff)}
 .pcar{padding:0 8px}
 
-/* Quran text font chosen in settings: Amiri Quran */
-:root.qamiri{--f-qtext:var(--f-quran)}
+/* Quran text font chosen in settings: the phone's own Arabic script (as in the lab page) */
+:root.qsys{--f-qtext:serif}

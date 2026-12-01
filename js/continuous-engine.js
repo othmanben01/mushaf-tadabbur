@@ -28,11 +28,11 @@
   const SAVE_MAX_BYTES = 60 * 1024 * 1024;   // a surah larger than this is not kept on the phone
   const SAVE_BUDGET = 300 * 1024 * 1024;     // total kept on the phone (oldest removed first)
   const FETCH_TIMEOUT_MS = 15000;
-  const LEAD_IN = 0.15;        // silence put before each glued part: a player that starts (or a Bluetooth
+  const LEAD_IN = 0.3;         // silence put before each glued part: a player that starts (or a Bluetooth
                                // link that wakes up) swallows its first moment, never the first letter
-  const GATHER_MS = 2500;      // when a new part starts, wait this long at most for the next verses to be
+  const GATHER_MS = 4000;      // when a new part starts, wait this long at most for the next verses to be
                                // ready, so they are glued together (as in the lab) instead of one by one
-  const GATHER_COUNT = 5;
+  const GATHER_COUNT = 10;
 
   const pad3 = (x) => String(x).padStart(3, "0");
 
@@ -514,7 +514,9 @@
     function updateMediaSessionState() {
       if (!("mediaSession" in navigator)) return;
       try {
-        navigator.mediaSession.playbackState = state.s ? (userPaused ? "paused" : "playing") : "none";
+        const ps = state.s ? (userPaused ? "paused" : "playing") : "none";
+        /* only when it really changes: setting it again at every verse is not needed by iOS */
+        if (navigator.mediaSession.playbackState !== ps) navigator.mediaSession.playbackState = ps;
         if (!state.s) navigator.mediaSession.metadata = null;
       } catch (_) {}
     }
