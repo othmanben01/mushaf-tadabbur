@@ -354,7 +354,24 @@
        is played by ONE plain <audio> element, from the copy already downloaded in RAM. The anchor element
        only stays in the page with its source (not playing), which lets iOS start the next verse with the
        screen locked. The normal mode is untouched. */
-    const carMode = () => !!(hooks.getCarMode && hooks.getCarMode());
+    let autoCar = false;        // switched on by itself because a Bluetooth / car output was detected
+    let autoSuppressed = false; // the listener turned it off by hand: no automatic switch until playback stops
+    const carMode = () => autoCar || !!(hooks.getCarMode && hooks.getCarMode());
+
+    /* Automatic detection: a Bluetooth or car output has a large output delay (typically 0.1 to 0.3 s),
+       the phone's own speaker or a wired headset a few hundredths of a second. iOS 18.4+ (and Android,
+       desktop) report it through AudioContext.outputLatency. Reading it opens nothing new. */
+    const BT_LATENCY = 0.07;
+    function checkOutputRoute() {
+      if (autoCar || autoSuppressed || !state.s || userPaused || carMode()) return;
+      if (!audioCtx || audioCtx.state !== "running") return;
+      const lat = audioCtx.outputLatency;
+      if (typeof lat !== "number" || !(lat > BT_LATENCY)) return;
+      autoCar = true;
+      setCarMode();
+      if (hooks.onAutoCar) hooks.onAutoCar(true);
+    }
+    setInterval(checkOutputRoute, 3000);
 
     // Live public state (kept compatible with existing UI code)
     const state = {
@@ -937,6 +954,8 @@
       const ctx = car ? null : ensureAudioContext();
       if (ctx) {
         startAnchor();
+        setTimeout(checkOutputRoute, 500);
+        setTimeout(checkOutputRoute, 1500);
       } else if (car) {
         ensureAnchor();
         pauseAnchor();
@@ -1081,6 +1100,9 @@
     }
 
     function stop() {
+      if (autoCar && hooks.onAutoCar) { autoCar = false; hooks.onAutoCar(false); }
+      autoCar = false;
+      autoSuppressed = false;
       stopTimers();
       playId++;
       retryCount = 0;
@@ -1248,9 +1270,23 @@
       if (!keepPaused) playVerse(state.s, state.v, { keep: true, bas: state.bas });
     }
 
+    /* the car button: on -> off (also cancels an automatic switch for this listening session), off -> on */
+    function toggleCarMode() {
+      if (carMode()) {
+        if (autoCar) { autoCar = false; autoSuppressed = true; }
+        if (hooks.setCarModePref) hooks.setCarModePref(false);
+      } else {
+        if (hooks.setCarModePref) hooks.setCarModePref(true);
+      }
+      setCarMode();
+      return carMode();
+    }
+
     return {
       state,
       setCarMode,
+      toggleCarMode,
+      isCarMode: carMode,
       playVerse,
       playFrom,
       playQueue,
