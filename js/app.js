@@ -196,16 +196,10 @@ function nextPlay(s,v,bas){
   return nx;
 }
 
-/* Audio engine: the continuous one (verses glued into one file, one player: clean on the phone and in Bluetooth)
-   by default; the previous Web Audio engine stays available as a fallback (localStorage mt_engine = "ancien"). */
-const useContinuous=!!window.MushafAudio2&&store.get("engine","continu")!=="ancien";
-const audioEngine=(useContinuous?window.MushafAudio2.createContinuousEngine:window.MushafAudio.createAudioEngine)({
+const audioEngine=window.MushafAudio.createAudioEngine({
   standalone:STANDALONE,
   getReciter:()=>reciter,
   getGapSec:gapSec,
-  getCarMode:()=>store.get("carmode",false),
-  setCarModePref:on=>store.set("carmode",on),
-  onAutoCar:on=>{updateGapBtn();if(on)toast("تم اكتشاف البلوتوث أو السيارة: وضع السيارة مفعّل تلقائيًا")},
   getNextPlay:nextPlay,
   getSurahName:s=>META[s-1][1],
   getSurahVerseCount:s=>META[s-1][4],
@@ -235,8 +229,6 @@ const msState=()=>audioEngine.updateMediaSessionState();
   $("#plToggle").onclick=()=>togglePause();
   $("#plLoop").onclick=()=>{const on=!loopOn();store.set("plloop",on);updateGapBtn();toast(on?"ستُعاد السورة عند انتهائها":"تنتقل التلاوة إلى السورة التالية")};
   $("#plStop").onclick=()=>stopAudio();
-  if(useContinuous){const c=$("#plCar");if(c)c.hidden=true}
-  $("#plCar").onclick=()=>{const on=audioEngine.toggleCarMode();updateGapBtn();toast(on?"وضع السيارة: صوت ثابت عبر البلوتوث":"الوضع العادي")};
   $("#plGap").onclick=()=>{const i=GAPS.indexOf(gapSec());const g=GAPS[(i+1)%GAPS.length];save("gap",g);updateGapBtn();toast("الفاصل بين الآيات: "+gapLabel(g))};
 })();
 
@@ -258,7 +250,6 @@ function showPlayer(on){
 }
 function updateGapBtn(){
   const b=$("#plGap");if(b)b.querySelector("span").textContent=gapLabel(gapSec());
-  const c=$("#plCar");if(c)c.setAttribute("aria-pressed",String(audioEngine.isCarMode()));
   const l=$("#plLoop");if(l){const on=loopOn();l.setAttribute("aria-pressed",String(on));l.querySelector("span").textContent=on?"تكرار السورة":"السورة التالية";l.hidden=!!player.queue}
 }
 function updatePlayerBar(){
@@ -267,10 +258,8 @@ function updatePlayerBar(){
   if(pp&&curPage){const on=player.s&&pageOf(player.s,player.v)===curPage;pp.innerHTML=on&&!audioPaused()?ICON.pause:ICON.play;pp.classList.toggle("here",!!on)}
   if(!player.s){showPlayer(false);return}
   showPlayer(true);
-  const ld=player.loading;
-  $("#plWho").textContent=ld!=null?`سورة ${META[player.s-1][1]}، الآية ${an(player.v)} · ${reciter.name}`:reciter.name;
-  $("#plWhat").textContent=ld!=null?`جارٍ تحميل التلاوة… ${an(ld)}٪`:`${META[player.s-1][1]}، الآية ${an(player.v)}`;
-  const bar=$("#player");bar.classList.toggle("loading",ld!=null);bar.style.setProperty("--ld",(ld||0)+"%");
+  $("#plWho").textContent=reciter.name;
+  $("#plWhat").textContent=`${META[player.s-1][1]}، الآية ${an(player.v)}`;
   const paused=audioPaused();
   $("#plToggle").innerHTML=paused?PLAY_I:PAUSE_I;
   $("#plToggle").setAttribute("aria-label",paused?"متابعة":"إيقاف مؤقت");
@@ -390,8 +379,6 @@ function onVerseClick(e,n,data){
 let swipeDir=0;
 const QL=["","ربع الحزب","نصف الحزب","ثلاثة أرباع الحزب"];
 /* ---------- Madinah mushaf (KFGQPC page fonts V1, 15 lines exactly as printed) ---------- */
-function applyQText(){document.documentElement.classList.toggle("qsys",store.get("qtext","amiri")==="system")}
-applyQText();
 const qpcOn=()=>store.get("pfont","app")==="madinah";
 const QPC={lay:{},font:{}};
 /* on the Claude link the page fonts are packed 20 per file (the link holds a limited number of files) */
@@ -1189,7 +1176,6 @@ function renderPrefs(){
       <div class="row"><span>حجم خط الآيات<small>في وضع «آية بآية»</small></span><div class="stepper"><button type="button" id="pfMinus" aria-label="تصغير">−</button><span id="pfSize">${an(Math.round(qsize/1.75*100))}٪</span><button type="button" id="pfPlus" aria-label="تكبير">+</button></div></div>
       <p class="preview" id="pfPrev">بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ</p>
       <div class="row"><button class="swbtn" type="button" id="pfStrict" role="switch" aria-checked="${store.get("strict",false)}"><span>تسميع صارم<small>لا يُقبل أي خطأ (افتراضيًا يُتسامح مع أخطاء قليلة)</small></span><i class="sw"></i></button></div>
-      <div class="row"><span>خط النص القرآني<small>في عرض الآيات والصفحات بالكلمات المتباعدة</small></span><div class="seg sm" id="pfQText"><button type="button" data-q="amiri" aria-pressed="${store.get("qtext","amiri")!=="system"}">أميري</button><button type="button" data-q="system" aria-pressed="${store.get("qtext","amiri")==="system"}">خط الجهاز</button></div></div>
       ${true?`<div class="row"><span>خط صفحات المصحف<small>مصحف المدينة: الصفحات والأسطر كما في المصحف المطبوع</small></span><div class="seg sm" id="pfFont"><button type="button" data-f="madinah" aria-pressed="${qpcOn()}">مصحف المدينة</button><button type="button" data-f="app" aria-pressed="${!qpcOn()}">كلمات متباعدة</button></div></div>`:""}
       <div class="row"><button class="swbtn" type="button" id="pfSound" role="switch" aria-checked="${ps}"><span>صوت تقليب الصفحة<small>في وضع صفحات المصحف</small></span><i class="sw"></i></button></div>
       <div class="row"><span>الفاصل بين الآيات<small>عند الاستماع إلى التلاوة</small></span><div class="seg sm" id="pfGap">${GAPS.map(g=>`<button type="button" data-g="${g}" aria-pressed="${gapSec()===g}">${g?anD(String(g)):an(0)}</button>`).join("")}</div></div>
@@ -1205,7 +1191,6 @@ function renderPrefs(){
     <details class="card fold"><summary>عن التطبيق</summary><p class="note2">النص بالرسم العثماني من موسوعة القرآن الكريم. التفاسير: الميسر، السعدي، ابن كثير. التلاوات من EveryAyah.com. تقسيم الصفحات والأجزاء والأحزاب وفق مصحف المدينة. بياناتك محفوظة على جهازك.</p></details>
   </div>`;
   $("#pfTheme").onclick=e=>{const x=e.target.closest("[data-t]");if(!x)return;const t=x.dataset.t==="auto"?null:x.dataset.t;save("theme",t);applyTheme(t);$("#pfTheme").querySelectorAll("button").forEach(z=>z.setAttribute("aria-pressed",String(z===x)))};
-  const pfq=$("#pfQText");if(pfq)pfq.onclick=e=>{const x=e.target.closest("[data-q]");if(!x)return;store.set("qtext",x.dataset.q);applyQText();pfq.querySelectorAll("button").forEach(z=>z.setAttribute("aria-pressed",String(z===x)))};
   const pff=$("#pfFont");if(pff)pff.onclick=e=>{const x=e.target.closest("[data-f]");if(!x)return;store.set("pfont",x.dataset.f);pff.querySelectorAll("button").forEach(z=>z.setAttribute("aria-pressed",String(z===x)));toast(x.dataset.f==="madinah"?"خط مصحف المدينة في وضع الصفحات":"الخط ذو الكلمات المتباعدة في وضع الصفحات")};
   $("#pfStrict").onclick=()=>{const on=!store.get("strict",false);store.set("strict",on);$("#pfStrict").setAttribute("aria-checked",String(on));toast(on?"التسميع الصارم مفعّل":"التسميع المتسامح مفعّل")};
   $("#pfSound").onclick=()=>{const on=!store.get("pagesound",true);save("pagesound",on);$("#pfSound").setAttribute("aria-checked",String(on));if(on)pageSound()};

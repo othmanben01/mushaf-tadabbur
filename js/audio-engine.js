@@ -287,26 +287,7 @@
       decodePending.clear();
     }
 
-    const rawObjUrls = new Map(); // url -> blob: URL of the downloaded MP3 (car mode)
-    function rawPlayableUrl(url) {
-      const ab = rawMap.get(url);
-      if (!ab) return null;
-      if (!rawObjUrls.has(url)) {
-        rawObjUrls.set(url, URL.createObjectURL(new Blob([ab], { type: "audio/mpeg" })));
-        // keep only the last few copies
-        while (rawObjUrls.size > 6) {
-          const k = rawObjUrls.keys().next().value;
-          const keep = opts.getProtectedUrls();
-          if (keep.has(k)) break;
-          try { URL.revokeObjectURL(rawObjUrls.get(k)); } catch (_) {}
-          rawObjUrls.delete(k);
-        }
-      }
-      return rawObjUrls.get(url);
-    }
-
     return {
-      rawPlayableUrl,
       hasRaw: (url) => rawMap.has(url),
       hasDecoded: (url) => decodedMap.has(url),
       peekDecoded: (url) => decodedMap.get(url) || null,
@@ -349,30 +330,6 @@
     let fallbackEl = null;
     let usingFallback = false;
 
-    /* CAR MODE (second, separate logic): car / Bluetooth audio stutters with Web Audio + a looping silent
-       anchor. In car mode the engine never opens an AudioContext and never plays the anchor: each verse
-       is played by ONE plain <audio> element, from the copy already downloaded in RAM. The anchor element
-       only stays in the page with its source (not playing), which lets iOS start the next verse with the
-       screen locked. The normal mode is untouched. */
-    let autoCar = false;        // switched on by itself because a Bluetooth / car output was detected
-    let autoSuppressed = false; // the listener turned it off by hand: no automatic switch until playback stops
-    const carMode = () => autoCar || !!(hooks.getCarMode && hooks.getCarMode());
-
-    /* Automatic detection: a Bluetooth or car output has a large output delay (typically 0.1 to 0.3 s),
-       the phone's own speaker or a wired headset a few hundredths of a second. iOS 18.4+ (and Android,
-       desktop) report it through AudioContext.outputLatency. Reading it opens nothing new. */
-    const BT_LATENCY = 0.07;
-    function checkOutputRoute() {
-      if (autoCar || autoSuppressed || !state.s || userPaused || carMode()) return;
-      if (!audioCtx || audioCtx.state !== "running") return;
-      const lat = audioCtx.outputLatency;
-      if (typeof lat !== "number" || !(lat > BT_LATENCY)) return;
-      autoCar = true;
-      setCarMode();
-      if (hooks.onAutoCar) hooks.onAutoCar(true);
-    }
-    setInterval(checkOutputRoute, 3000);
-
     // Live public state (kept compatible with existing UI code)
     const state = {
       a: null,          // anchor/fallback element reference
@@ -399,7 +356,6 @@
         const set = new Set();
         if (activeEntry && activeEntry.url) set.add(activeEntry.url);
         if (scheduledNext && scheduledNext.url) set.add(scheduledNext.url);
-        if (fallbackEl && fallbackEl.dataset.url) set.add(fallbackEl.dataset.url);
         return set;
       }
     });
@@ -655,15 +611,6 @@
 
       const unique = [...new Set(urls)].filter(Boolean);
 
-      if (carMode()) {
-        const todo = unique.filter((u) => !store.hasRaw(u));
-        for (let i = 0; i < todo.length; i += 2) {
-          if (myPlayId !== playId || !state.s) return;
-          await Promise.all(todo.slice(i, i + 2).map((u) => store.fetchRaw(u)));
-        }
-        return;
-      }
-
       // 1. Immediately decode the very next verses so pre-scheduling is ready ASAP
       const toDecode = unique.slice(0, CONFIG.PREFETCH_DECODE);
       for (const u of toDecode) {
@@ -875,12 +822,6 @@
       el.addEventListener("error", () => {
         if (!usingFallback || !state.s || !el.getAttribute("src")) return;
         const url = el.dataset.url;
-        if (url && el.src && el.src.startsWith("blob:")) {
-          el.src = store.getFallbackNetworkUrl(url);
-          el.load();
-          el.play().catch(() => {});
-          return;
-        }
         if (url && el.src && el.src.indexOf("/audio/") > -1) {
           el.pause();
           el.currentTime = 0;
@@ -911,7 +852,7 @@
       el.pause();
       try { el.currentTime = 0; } catch (_) {}
       el.dataset.url = url;
-      el.src = (carMode() && store.rawPlayableUrl(url)) || store.getFallbackNetworkUrl(url);
+      el.src = store.getFallbackNetworkUrl(url);
       el.load();
       el.play().catch(() => {
         if (myPlayId !== playId || !state.s) return;
@@ -949,16 +890,9 @@
       reportProgress(0, 1);
 
       // Unlock AudioContext + looping silent anchor synchronously inside user gesture
-      // (car mode: neither; the anchor only sits in the page, silent and paused)
-      const car = carMode();
-      const ctx = car ? null : ensureAudioContext();
+      const ctx = ensureAudioContext();
       if (ctx) {
         startAnchor();
-        setTimeout(checkOutputRoute, 500);
-        setTimeout(checkOutputRoute, 1500);
-      } else if (car) {
-        ensureAnchor();
-        pauseAnchor();
       }
 
       stopFallbackEl();
@@ -980,16 +914,6 @@
 
       // Async fetch + decode path
       setBuffering(true);
-      if (car) {
-        const go = () => {
-          playViaFallback(url, myPlayId);
-          prefetchAhead(s, v, bas, myPlayId);
-        };
-        const gapSec = opt.autoAdvance ? (hooks.getGapSec() || 0) : 0;
-        if (gapSec > 0) retryTimer = setTimeout(() => { if (myPlayId === playId && state.s && !userPaused) go(); }, gapSec * 1000);
-        else go();
-        return;
-      }
       if (!ctx) {
         playViaFallback(url, myPlayId);
         return;
@@ -1100,9 +1024,6 @@
     }
 
     function stop() {
-      if (autoCar && hooks.onAutoCar) { autoCar = false; hooks.onAutoCar(false); }
-      autoCar = false;
-      autoSuppressed = false;
       stopTimers();
       playId++;
       retryCount = 0;
@@ -1235,7 +1156,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) return;
       if (state.s) {
-        if (!userPaused && !usingFallback && !carMode()) {
+        if (!userPaused && !usingFallback) {
           ensureAudioContext();
           startAnchor();
         }
@@ -1252,41 +1173,8 @@
       }
     });
 
-    function setCarMode() {
-      if (!state.s) return;
-      const keepPaused = userPaused;
-      stopActiveWebAudio();
-      stopFallbackEl();
-      if (carMode()) {
-        pauseAnchor();
-        if (audioCtx) {
-          const old = audioCtx;
-          audioCtx = null;
-          try { old.onstatechange = null; } catch (_) {}
-          try { old.close(); } catch (_) {}
-          store.clearDecoded();
-        }
-      }
-      if (!keepPaused) playVerse(state.s, state.v, { keep: true, bas: state.bas });
-    }
-
-    /* the car button: on -> off (also cancels an automatic switch for this listening session), off -> on */
-    function toggleCarMode() {
-      if (carMode()) {
-        if (autoCar) { autoCar = false; autoSuppressed = true; }
-        if (hooks.setCarModePref) hooks.setCarModePref(false);
-      } else {
-        if (hooks.setCarModePref) hooks.setCarModePref(true);
-      }
-      setCarMode();
-      return carMode();
-    }
-
     return {
       state,
-      setCarMode,
-      toggleCarMode,
-      isCarMode: carMode,
       playVerse,
       playFrom,
       playQueue,
