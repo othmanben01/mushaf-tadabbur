@@ -28,6 +28,11 @@
   const SAVE_MAX_BYTES = 60 * 1024 * 1024;   // a surah larger than this is not kept on the phone
   const SAVE_BUDGET = 300 * 1024 * 1024;     // total kept on the phone (oldest removed first)
   const FETCH_TIMEOUT_MS = 15000;
+  const LEAD_IN = 0.15;        // silence put before each glued part: a player that starts (or a Bluetooth
+                               // link that wakes up) swallows its first moment, never the first letter
+  const GATHER_MS = 2500;      // when a new part starts, wait this long at most for the next verses to be
+                               // ready, so they are glued together (as in the lab) instead of one by one
+  const GATHER_COUNT = 5;
 
   const pad3 = (x) => String(x).padStart(3, "0");
 
@@ -41,15 +46,16 @@
   }
 
   /* ---- glue trimmed verses (Int16) into one WAV, with an optional pause between them ---- */
-  function buildWav(chunks, gapSamples) {
-    let n = 0;
+  function buildWav(chunks, gapSamples, leadSamples) {
+    leadSamples = leadSamples || 0;
+    let n = leadSamples;
     chunks.forEach((c, i) => { n += c.length + (i ? gapSamples : 0); });
     const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
     const w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
     w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
     v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
     const out = new Int16Array(buf, 44);
-    let o = 0;
+    let o = leadSamples;
     chunks.forEach((c, i) => { if (i) o += gapSamples; out.set(c, o); o += c.length; });
     return new Blob([buf], { type: "audio/wav" });
   }
@@ -241,9 +247,9 @@
         const chunks = list.map((x) => pcm.get(x.url));
         const bytes = chunks.reduce((t, c) => t + c.length * 2, 0);
         if (bytes > SAVE_MAX_BYTES) return;
-        const starts = []; let t = 0; chunks.forEach((c) => { starts.push(t); t += c.length / SR; });
-        const blob = buildWav(chunks, 0);
-        await savedPut(key, { at: Date.now(), size: blob.size, items: list.map((x) => ({ v: x.v, bas: x.bas })), starts, blob });
+        const starts = []; let t = LEAD_IN; chunks.forEach((c) => { starts.push(t); t += c.length / SR; });
+        const blob = buildWav(chunks, 0, Math.round(LEAD_IN * SR));
+        await savedPut(key, { at: Date.now(), lead: LEAD_IN, size: blob.size, items: list.map((x) => ({ v: x.v, bas: x.bas })), starts, blob });
       } finally { savingNow.delete(key); }
     }
 
@@ -269,7 +275,7 @@
       if (!qRest && gap === 0) {
         const saved = await savedGet(reciter.id + "|" + first.s);
         if (mySession !== session) return;
-        if (saved && saved.blob) {
+        if (saved && saved.blob && saved.lead === LEAD_IN) {
           const idx = saved.items.findIndex((x) => x.v === first.v && !!x.bas === !!first.bas);
           if (idx >= 0) {
             /* plan items covered by the saved file: the rest of this surah, in order */
@@ -279,7 +285,9 @@
             while (j < plan.length && k < saved.items.length && plan[j].s === first.s && plan[j].v === saved.items[k].v && !!plan[j].bas === !!saved.items[k].bas) { starts.push(saved.starts[k]); j++; k++; }
             if (starts.length) {
               saved.at = Date.now(); savedPut(reciter.id + "|" + first.s, saved);
-              setPart({ first: i, last: i + starts.length - 1, starts, url: URL.createObjectURL(saved.blob), own: true, end: null }, saved.starts[idx]);
+              setPart({ first: i, last: i + starts.length - 1, starts, url: URL.createObjectURL(saved.blob), own: true, end: null },
+                /* start just inside the silence that separates two verses, so the player's start never eats the first letter */
+                idx > 0 ? Math.max(0, saved.starts[idx] - 0.055) : 0);
               enter(i);
               prepareAhead(mySession);
               return;
@@ -297,16 +305,23 @@
         return;
       }
       extendPlan(i + AHEAD);
-      const chunks = [d0], starts = [0];
+      prepareAhead(mySession);
+      const want = plan.slice(i + 1, i + GATHER_COUNT).map((x) => x.url);
+      if (want.length && !want.every((u) => pcm.has(u))) {
+        await Promise.race([Promise.all(want.map(getPcm)), new Promise((r) => setTimeout(r, GATHER_MS))]);
+        if (mySession !== session) return;
+      }
+      const lead = Math.round(LEAD_IN * SR);
+      const chunks = [d0], starts = [LEAD_IN];
       const gapS = Math.round(gap * SR);
-      let t = d0.length / SR, j = i + 1;
+      let t = LEAD_IN + d0.length / SR, j = i + 1;
       while (j < plan.length && pcm.has(plan[j].url)) {
         const d = pcm.get(plan[j].url);
         const add = gapS / SR + d.length / SR;
         if (t + add > PART_MAX) break;
         starts.push(t + gapS / SR); chunks.push(d); t += add; j++;
       }
-      setPart({ first: i, last: j - 1, starts, url: URL.createObjectURL(buildWav(chunks, gapS)), own: true }, 0);
+      setPart({ first: i, last: j - 1, starts, url: URL.createObjectURL(buildWav(chunks, gapS, lead)), own: true }, 0);
       enter(i);
       prepareAhead(mySession);
     }
