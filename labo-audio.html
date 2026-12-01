@@ -39,9 +39,11 @@ button:disabled{opacity:.5}
 <div class="row">
   <button class="main" id="build">تجهيز وتشغيل</button>
   <button id="toggle" disabled>إيقاف مؤقت</button>
+  <button id="clear">مسح الذاكرة</button>
 </div>
 <div class="bar"><i id="prog"></i></div>
 <div id="stat">اختر سورة وقارئًا ثم اضغط «تجهيز وتشغيل».</div>
+<div id="mem" class="note"></div>
 <div id="verses"></div>
 
 <div class="dock">
@@ -116,6 +118,34 @@ function wav(segments){
   return new Blob([buf],{type:"audio/wav"});
 }
 
+/* ---- Saved ready surahs (IndexedDB, on the phone): the glued file of a surah + where each verse starts.
+   The second time, the surah starts at once, without downloading or cutting again, even offline.
+   Kept apart from the app's storage. At most ~300 MB: the oldest surahs are removed first. ---- */
+const DB_NAME="mushaf-lab",STORE="surahs",BUDGET=300*1024*1024;
+function db(){return new Promise((ok,ko)=>{const r=indexedDB.open(DB_NAME,1);r.onupgradeneeded=()=>r.result.createObjectStore(STORE);r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)})}
+async function idb(mode,fn){const d=await db();return new Promise((ok,ko)=>{const t=d.transaction(STORE,mode),st=t.objectStore(STORE);let out;const r=fn(st);if(r)r.onsuccess=()=>{out=r.result};t.oncomplete=()=>ok(out);t.onerror=()=>ko(t.error)})}
+const getSaved=key=>idb("readonly",st=>st.get(key)).catch(()=>null);
+const putSaved=(key,val)=>idb("readwrite",st=>st.put(val,key));
+const allSaved=()=>idb("readonly",st=>st.getAll()).catch(()=>[]);
+const allKeys=()=>idb("readonly",st=>st.getAllKeys()).catch(()=>[]);
+async function saveSurah(key,rec){
+  try{
+    const keys=await allKeys(),vals=await allSaved();
+    let list=keys.map((k,i)=>({k,size:vals[i].size||0,at:vals[i].at||0})).filter(x=>x.k!==key).sort((a,b)=>a.at-b.at);
+    let used=list.reduce((t,x)=>t+x.size,0);
+    if(rec.size>BUDGET)return;
+    while(used+rec.size>BUDGET&&list.length){const x=list.shift();used-=x.size;await idb("readwrite",st=>st.delete(x.k))}
+    await putSaved(key,rec);
+  }catch(e){}
+  showMem();
+}
+async function showMem(){
+  const vals=await allSaved();const mb=vals.reduce((t,x)=>t+(x.size||0),0)/1048576;
+  $("#mem").textContent=vals.length?`محفوظ على الهاتف: ${an(vals.length)} سورة (${mb.toFixed(1)} م.ب)، تبدأ فورًا ولو بلا إنترنت.`:"لا توجد سور محفوظة بعد.";
+}
+showMem();
+$("#clear").onclick=async()=>{try{await idb("readwrite",st=>st.clear())}catch(e){}showMem()};
+
 /* ---- state ---- */
 let items=[];   // [{s,v,bas,data,from,to,dur}]
 let parts=[];   // [{first,last,url,starts:[seconds of each verse inside the part]}]
@@ -127,10 +157,20 @@ async function build(){
   try{localStorage.setItem("lab_s",s);localStorage.setItem("lab_r",rc.id)}catch(e){}
   el.pause();parts.forEach(p=>URL.revokeObjectURL(p.url));parts=[];items=[];part=cur=-1;
   $("#build").disabled=true;$("#toggle").disabled=$("#prev").disabled=$("#next").disabled=true;
-  const count=META[s-1][4],t0=performance.now();
+  const count=META[s-1][4],t0=performance.now(),key=rc.id+"|"+s;
   /* verse list for the page */
   const txt=await (await fetch("s/"+s+".json")).json();
   $("#verses").innerHTML=txt.v.map((t,i)=>`<span data-i="${i}">${t}</span><b>${an(i+1)}</b>`).join(" ");
+  /* already ready on the phone? start at once */
+  const saved=await getSaved(key);
+  if(saved&&saved.parts&&saved.parts.length){
+    items=saved.items;parts=saved.parts.map(p=>({...p,url:URL.createObjectURL(p.blob)}));
+    saved.at=Date.now();putSaved(key,saved).catch(()=>{});
+    $("#prog").style.width="100%";
+    $("#stat").textContent=`من الذاكرة في ${((performance.now()-t0)/1000).toFixed(1)} ث · ${an(items.length)} مقطعًا · بلا تحميل`;
+    $("#build").disabled=false;$("#toggle").disabled=$("#prev").disabled=$("#next").disabled=false;busy=false;
+    playAt(0);return;
+  }
   /* sequence: basmala (1:1 of this reciter) before every surah except 1 and 9 */
   const seq=[];if(s!==1&&s!==9)seq.push({s:1,v:1,bas:true});for(let v=1;v<=count;v++)seq.push({s,v,bas:false});
   /* download + decode, 4 at a time, in order */
@@ -144,10 +184,13 @@ async function build(){
   items=res;
   /* parts of at most 8 minutes */
   let i=0;while(i<items.length){let tot=0,j=i;const starts=[];while(j<items.length&&(j===i||tot+items[j].dur<=PART_MAX)){starts.push(tot);tot+=items[j].dur;j++}
-    parts.push({first:i,last:j-1,starts,dur:tot,url:URL.createObjectURL(wav(items.slice(i,j)))});i=j}
+    const blob=wav(items.slice(i,j));parts.push({first:i,last:j-1,starts,dur:tot,blob,url:URL.createObjectURL(blob)});i=j}
   const cut=items.reduce((t,x)=>t+(x.data.length-(x.to-x.from))/SR,0),total=parts.reduce((t,p)=>t+p.dur,0);
   stat(`جاهز في ${(performance.now()-t0)/1000|0} ث · ${an(items.length)} مقطعًا · المدة ${Math.floor(total/60)} د ${Math.round(total%60)} ث · صمت محذوف ${cut.toFixed(1)} ث · ${parts.length>1?an(parts.length)+" أجزاء":"ملف واحد"}`);
   $("#build").disabled=false;$("#toggle").disabled=$("#prev").disabled=$("#next").disabled=false;busy=false;
+  /* keep it on the phone for next time (only what is needed to play it) */
+  const light=items.map(x=>({s:x.s,v:x.v,bas:x.bas,dur:x.dur}));items=light;
+  saveSurah(key,{at:Date.now(),items:light,parts:parts.map(p=>({first:p.first,last:p.last,starts:p.starts,dur:p.dur,blob:p.blob})),size:parts.reduce((t,p)=>t+p.blob.size,0)});
   playAt(0);
 }
 
