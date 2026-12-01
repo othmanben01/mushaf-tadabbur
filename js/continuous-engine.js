@@ -30,9 +30,6 @@
   const FETCH_TIMEOUT_MS = 15000;
   const LEAD_IN = 0.3;         // silence put before each glued part: a player that starts (or a Bluetooth
                                // link that wakes up) swallows its first moment, never the first letter
-  const GATHER_MS = 4000;      // when a new part starts, wait this long at most for the next verses to be
-                               // ready, so they are glued together (as in the lab) instead of one by one
-  const GATHER_COUNT = 10;
 
   const pad3 = (x) => String(x).padStart(3, "0");
 
@@ -116,7 +113,7 @@
   function createContinuousEngine(hooks) {
     let reciter = hooks.getReciter();
 
-    const state = { a: null, s: 0, v: 0, bas: false, inGap: false, gapNext: null, queue: null, onStep: null, onDone: null };
+    const state = { a: null, loading: null, s: 0, v: 0, bas: false, inGap: false, gapNext: null, queue: null, onStep: null, onDone: null };
 
     /* the one player */
     const el = document.createElement("audio");
@@ -224,6 +221,19 @@
           await Promise.all([...new Set(todo)].map(getPcm));
           maybeSaveSurah(mySession);
         }
+        /* meanwhile download the whole next surah quietly, so it can start right after this one */
+        if (mySession === session && state.s && !qRest && !state.queue) {
+          const cur = plan[Math.max(ci, 0)];
+          let k = Math.max(ci, 0);
+          while (k < plan.length && plan[k].s === cur.s) { k++; extendPlan(k + 1); }
+          if (k < plan.length) {
+            const end = rangeEnd(k);
+            const urls = [...new Set(plan.slice(k, end + 1).map((x) => x.url))].filter((u) => !pcm.has(u) && !fetched.has(u));
+            for (let n = 0; n < urls.length && mySession === session; n += 3) {
+              await Promise.all(urls.slice(n, n + 3).map(async (u) => { if (await fetchMp3(u)) fetched.add(u); }));
+            }
+          }
+        }
       } finally { prepRunning = false; }
     }
 
@@ -296,34 +306,75 @@
         }
       }
 
-      /* otherwise glue the verses ready from i on (at least verse i) */
-      const d0 = await getPcm(first.url);
-      if (mySession !== session) return;
-      if (!d0) {
-        if (hooks.onError) hooks.onError("تعذّر تشغيل تلاوة " + reciter.name + ". جرّب قارئًا آخر أو تحقّق من الاتصال.");
-        stop();
-        return;
-      }
-      extendPlan(i + AHEAD);
-      prepareAhead(mySession);
-      const want = plan.slice(i + 1, i + GATHER_COUNT).map((x) => x.url);
-      if (want.length && !want.every((u) => pcm.has(u))) {
-        await Promise.race([Promise.all(want.map(getPcm)), new Promise((r) => setTimeout(r, GATHER_MS))]);
+      /* otherwise, as in the lab: first download the WHOLE surah (or the whole memorization list), then play */
+      const end = rangeEnd(i);
+      const todo = [...new Set(plan.slice(i, end + 1).map((x) => x.url))].filter((u) => !pcm.has(u) && !fetched.has(u));
+      if (todo.length) {
+        const ok = await downloadAll(todo, mySession);
         if (mySession !== session) return;
+        if (!ok) {
+          if (hooks.onError) hooks.onError("تعذّر تحميل تلاوة " + reciter.name + ". تحقّق من الاتصال.");
+          stop();
+          return;
+        }
       }
-      const lead = Math.round(LEAD_IN * SR);
-      const chunks = [d0], starts = [LEAD_IN];
-      const gapS = Math.round(gap * SR);
-      let t = LEAD_IN + d0.length / SR, j = i + 1;
-      while (j < plan.length && pcm.has(plan[j].url)) {
-        const d = pcm.get(plan[j].url);
-        const add = gapS / SR + d.length / SR;
-        if (t + add > PART_MAX) break;
-        starts.push(t + gapS / SR); chunks.push(d); t += add; j++;
+
+      /* glue verses from i on, up to 8 minutes (long surahs are played in 8-minute parts, all already downloaded) */
+      const gapS = Math.round(gap * SR), lead = Math.round(LEAD_IN * SR);
+      plan.slice(i, Math.min(end + 1, i + 8)).forEach((x) => { getPcm(x.url); });
+      const chunks = [], starts = [];
+      let t = LEAD_IN, j = i;
+      while (j <= end) {
+        const d = await getPcm(plan[j].url);
+        if (mySession !== session) return;
+        if (!d) {
+          if (j === i) { if (hooks.onError) hooks.onError("تعذّر تشغيل تلاوة " + reciter.name + "."); stop(); return; }
+          break;
+        }
+        const add = (j > i ? gapS / SR : 0) + d.length / SR;
+        if (j > i && t + add > PART_MAX) break;
+        starts.push(t + (j > i ? gapS / SR : 0)); chunks.push(d); t += add; j++;
+        if (j <= end && j + 6 <= end) getPcm(plan[j + 6].url);
       }
+      setLoading(null);
       setPart({ first: i, last: j - 1, starts, url: URL.createObjectURL(buildWav(chunks, gapS, lead)), own: true }, 0);
       enter(i);
       prepareAhead(mySession);
+    }
+
+    /* last plan index of what is downloaded before playing: the rest of this surah, or the whole memorization list */
+    function rangeEnd(i) {
+      if (qRest || state.queue) { extendPlan(i + 2000); return plan.length - 1; }
+      const first = plan[i];
+      const n = (first.bas ? 1 : 0) + (hooks.getSurahVerseCount(first.s) - first.v + 1);
+      extendPlan(i + n);
+      let k = i;
+      while (k + 1 < plan.length && k + 1 < i + n && plan[k + 1].s === first.s) k++;
+      return k;
+    }
+
+    /* download every file first (4 at a time), showing the progress; the first ones are also prepared */
+    const fetched = new Set();
+    async function downloadAll(urls, mySession) {
+      let done = 0, failed = false, next = 0;
+      setLoading(0);
+      const worker = async () => {
+        while (next < urls.length && mySession === session && !failed) {
+          const k = next++, u = urls[k];
+          if (k < MAX_PCM - 10) { if (!(await getPcm(u))) failed = true; }
+          else { const ab = (await fetchMp3(u)) || (await fetchMp3(u)); if (!ab) failed = true; }
+          fetched.add(u);
+          done++;
+          setLoading(Math.round((done / urls.length) * 100));
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      return !failed;
+    }
+    function setLoading(p) {
+      if (state.loading === p) return;
+      state.loading = p;
+      hooks.onUIUpdate();
     }
 
     el.addEventListener("playing", () => { setBuffering(false); updateMediaSessionState(); hooks.onUIUpdate(); });
@@ -468,6 +519,7 @@
       pendingViewSync = null;
       state.s = 0; state.v = 0; state.bas = false; state.inGap = false; state.gapNext = null;
       state.queue = null; state.onStep = null; state.onDone = null;
+      state.loading = null;
       qRest = null; plan = []; ci = -1;
       try { el.pause(); } catch (_) {}
       if (part && part.own) { const u = part.url; setTimeout(() => { try { URL.revokeObjectURL(u); } catch (_) {} }, 1000); }
@@ -480,7 +532,7 @@
     }
     function setReciter(next) {
       reciter = next;
-      pcm.clear(); pcmPending.clear();
+      pcm.clear(); pcmPending.clear(); fetched.clear();
       if (state.s) playVerse(state.s, state.v, { keep: !!state.queue, bas: state.bas });
     }
 
