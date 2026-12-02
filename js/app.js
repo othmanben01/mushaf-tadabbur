@@ -1133,6 +1133,7 @@ async function renderMarks(){
 /* ---------- Visitors: free public counter (Abacus, no account). Page reached by typing #admin after the address. ---------- */
 const CNT="https://abacus.jasoncameron.dev",CNS="mushaf-tadabbur";
 const cday=d=>"day-"+d.toISOString().slice(0,10).replace(/-/g,"");
+const TSTEPS=[1,5,30,120]; /* minutes: steps of the "time per user" distribution on the admin page */
 /* each request gives up after 6 s, so one slow answer never blocks the page */
 async function cget(k){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),6000);
   try{const r=await fetch(`${CNT}/get/${CNS}/${k}`,{cache:"no-store",signal:ac.signal});if(r.status===404)return 0;if(!r.ok)return null;return +(await r.json()).value||0}catch(e){return null}finally{clearTimeout(t)}}
@@ -1147,8 +1148,16 @@ async function renderAdmin(){
     const k=(n,l,sub)=>`<div class="adk"><b>${n}</b><span>${l}</span>${sub?`<small>${sub}</small>`:""}</div>`;
     out.innerHTML=`<h2 class="h2x" style="margin:4px 4px 10px">اليوم</h2>
       <section class="card adgrid">${k(v(t.u),"زائر اليوم")}${k(v(t.n),"زائر جديد")}${k(v(t.r),"عاد مرة أخرى")}${k(avg===null?"–":fmtMin(avg),"متوسط الوقت لكل زائر")}</section>
+      <h2 class="h2x" style="margin:22px 4px 10px">أمس</h2>
+      ${(()=>{const y=D.per[5]||{},ya=y.u&&y.m!=null?Math.round(y.m/y.u):null;return `<section class="card adgrid">${k(v(y.u),"زائر أمس")}${k(v(y.n),"زائر جديد")}${k(v(y.r),"عاد مرة أخرى")}${k(ya===null?"–":fmtMin(ya),"متوسط الوقت لكل زائر")}</section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">منذ البداية</h2>
       <section class="card adgrid">${k(v(D.users),"مستخدم")}${k(v(D.opens),"مرة فتح")}${k(fmtMin(D.minutes),"إجمالي وقت الاستخدام")}${k(D.users&&D.minutes!=null?fmtMin(Math.round(D.minutes/D.users)):"–","متوسط لكل مستخدم")}</section>
+      <h2 class="h2x" style="margin:22px 4px 10px">الوقت لكل مستخدم</h2>
+      ${(()=>{const T=D.tot||{};if(T[1]==null)return `<section class="card"><p class="note2">جارٍ التحميل…</p></section>`;
+        const rows=[["أقل من 5 دقائق",(T[1]||0)-(T[5]||0)],["من 5 إلى 30 دقيقة",(T[5]||0)-(T[30]||0)],["من 30 دقيقة إلى ساعتين",(T[30]||0)-(T[120]||0)],["أكثر من ساعتين",T[120]||0]];
+        const mx=Math.max(1,...rows.map(r=>r[1]));
+        return `<section class="card"><div class="adtime">${rows.map(([l,n])=>`<div class="adt"><span>${l}</span><i><s style="width:${n/mx*100}%"></s></i><b>${n}</b></div>`).join("")}</div>
+          <p class="note2">عدد المستخدمين حسب مجموع الوقت الذي قضاه كل واحد في التطبيق، ابتداءً من اليوم.</p></section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">آخر 7 أيام</h2>
       <section class="card"><div class="adbars">${D.per.map((x,i)=>{const u=x.u||0,r=Math.min(u,x.r||0);return `<div class="adb" title="${u} زائر، ${r} عائد"><i style="height:${Math.max(2,u/max*100)}%"><s style="height:${u?r/u*100:0}%"></s></i><em>${u}</em></div>`}).join("")}</div>
       <div class="adax">${D.per.map((_,i)=>`<span>${i===6?"اليوم":days[i].getDate()+"/"+(days[i].getMonth()+1)}</span>`).join("")}</div>
@@ -1162,6 +1171,9 @@ async function renderAdmin(){
   const D={users,opens,minutes,per:(saved&&saved.per)||days.map(()=>({}))};D.per[6]={u:tu,n:tn,r:tr,m:tm};draw(D,"جارٍ تحميل الأيام…");
   const vals=await pool(days.slice(0,6).flatMap(d=>["day-"+K(d),"ret-"+K(d)]));
   for(let i=0;i<6;i++)D.per[i]={u:vals[i*2],r:vals[i*2+1]};
+  /* yesterday in full, and the time-per-user steps */
+  const yk=K(days[5]),[yn,ym]=await pool(["new-"+yk,"min-"+yk]);D.per[5].n=yn;D.per[5].m=ym;
+  const tv=await pool(TSTEPS.map(m=>"tot-"+m));D.tot={};TSTEPS.forEach((m,i)=>{D.tot[m]=tv[i]});
   store.set("adcache2",D);draw(D,"محدَّث الآن");
 }
 function renderPrefs(){
@@ -1265,7 +1277,9 @@ try{if(STANDALONE&&/\.vercel\.app$/.test(location.hostname)){
     if(store.get("cday","")!==d){if(!first)hit("ret-"+d.slice(4));store.set("cday",d);hit(d)}
     /* one count per minute of real use (screen visible and touched in the last 2 minutes, or recitation playing) */
     setInterval(()=>{if(document.hidden)return;const busy=Date.now()-lastAct<120000||(player.s&&!audioPaused());if(!busy)return;
-      const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4))},60000);}}}catch(e){}
+      const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4));
+      /* time per user, anonymously: this phone's own total, and a signal the first time it passes each step */
+      const mine=+store.get("mymin",0)+1;store.set("mymin",mine);if(TSTEPS.includes(mine))hit("tot-"+mine)},60000);}}}catch(e){}
 
 /* offline cache: the Quran text, tafsir, fonts and recently heard verses are kept on the phone (faster, works without network) */
 try{if(STANDALONE&&"serviceWorker" in navigator&&/\.vercel\.app$|^localhost$/.test(location.hostname))addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}))}catch(e){}
