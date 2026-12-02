@@ -2,7 +2,7 @@
    Shell (HTML, CSS, JS): network first (updates arrive at once), cache when offline.
    Quran text, tafsir, fonts: cache first, refreshed in the background.
    Verses audio: cache first, the 250 most recent kept. */
-const V = "v24", SHELL = "shell-" + V, DATA = "data-" + V, AUDIO = "audio-" + V, MAX_AUDIO = 250;
+const V = "v25", SHELL = "shell-" + V, DATA = "data-" + V, AUDIO = "audio-" + V, MAX_AUDIO = 250;
 const SHELL_ASSETS = ["./", "css/app.css", "js/quran-data.js", "js/audio-engine.js", "js/app.js"];
 
 self.addEventListener("install", e => {

@@ -633,6 +633,8 @@ function flushStats(force){if(!stDirty&&!force)return;stDirty=false;
   store.set("stats",ST);
   if(cloud.doc&&Date.now()-lastStatPush>60000){lastStatPush=Date.now();store.set("t",Date.now());push()}}
 let lastAct=Date.now();
+/* 5 quick taps on the logo open the visitors page (the installed app has no address bar to type #admin) */
+{let taps=0,tt=0;document.addEventListener("click",e=>{if(!e.target.closest("#home"))return;taps++;clearTimeout(tt);tt=setTimeout(()=>{taps=0},1500);if(taps>=5){taps=0;setTimeout(()=>{location.hash="#admin"},50)}},true)}
 ["pointerdown","keydown","scroll","touchstart","wheel"].forEach(t=>addEventListener(t,()=>{lastAct=Date.now()},{passive:true}));
 const dwell=new Map();
 function readTick(){
@@ -1140,7 +1142,7 @@ async function cget(k){const ac=new AbortController(),t=setTimeout(()=>ac.abort(
 async function renderAdmin(){
   current=0;curPage=0;titleEl.textContent="الزوار";document.title="الزوار · مصحف التدبر";store.set("owner",1);
   view.innerHTML=`<div class="wrap pgx"><div class="pgx-h"><h1>الزوار</h1><a class="back" href="#">→ الرئيسية</a></div><div id="adOut"><p class="note2">جارٍ التحميل…</p></div>
-    <p class="note2">زياراتك من هذا الهاتف لا تُحتسب.</p></div>`;
+    <p class="note2">زياراتك من هذا الهاتف لا تُحتسب، والأرقام أعلاه للآخرين فقط.<br>على الآيفون، التطبيق المثبّت على الشاشة الرئيسية منفصل عن Safari: افتح هذه الصفحة مرة من داخله أيضًا، بالضغط 5 مرات متتالية على شعار التطبيق في الأعلى.</p></div>`;
   const days=[...Array(7)].map((_,i)=>new Date(Date.now()-(6-i)*864e5)),K=d=>cday(d).slice(4);
   const fmtMin=m=>m===null||m===undefined?"–":m<60?`${m} د`:`${Math.floor(m/60)} س ${m%60} د`;
   const draw=(D,stamp)=>{const out=$("#adOut");if(!out||!D)return;const v=x=>x===null||x===undefined?"–":String(x);
@@ -1152,6 +1154,9 @@ async function renderAdmin(){
       ${(()=>{const y=D.per[5]||{},ya=y.u&&y.m!=null?Math.round(y.m/y.u):null;return `<section class="card adgrid">${k(v(y.u),"زائر أمس")}${k(v(y.n),"زائر جديد")}${k(v(y.r),"عاد مرة أخرى")}${k(ya===null?"–":fmtMin(ya),"متوسط الوقت لكل زائر")}</section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">منذ البداية</h2>
       <section class="card adgrid">${k(v(D.users),"مستخدم")}${k(v(D.opens),"مرة فتح")}${k(fmtMin(D.minutes),"إجمالي وقت الاستخدام")}${k(D.users&&D.minutes!=null?fmtMin(Math.round(D.minutes/D.users)):"–","متوسط لكل مستخدم")}</section>
+      <h2 class="h2x" style="margin:22px 4px 10px">وقتك أنت (هذا الهاتف)</h2>
+      ${(()=>{const m=store.get("myday",{}),key=d=>d.toISOString().slice(0,10).replace(/-/g,""),w=days.reduce((t,d)=>t+(m[key(d)]||0),0);
+        return `<section class="card adgrid">${k(fmtMin(m[key(days[6])]||0),"اليوم")}${k(fmtMin(m[key(days[5])]||0),"أمس")}${k(fmtMin(w),"آخر 7 أيام")}</section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">الوقت لكل مستخدم</h2>
       ${(()=>{const T=D.tot||{};if(T[1]==null)return `<section class="card"><p class="note2">جارٍ التحميل…</p></section>`;
         const rows=[["أقل من 5 دقائق",(T[1]||0)-(T[5]||0)],["من 5 إلى 30 دقيقة",(T[5]||0)-(T[30]||0)],["من 30 دقيقة إلى ساعتين",(T[30]||0)-(T[120]||0)],["أكثر من ساعتين",T[120]||0]];
@@ -1280,6 +1285,11 @@ try{if(STANDALONE&&/\.vercel\.app$/.test(location.hostname)){
       const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4));
       /* time per user, anonymously: this phone's own total, and a signal the first time it passes each step */
       const mine=+store.get("mymin",0)+1;store.set("mymin",mine);if(TSTEPS.includes(mine))hit("tot-"+mine)},60000);}}}catch(e){}
+
+/* your own time on this phone, per day (kept only here; shown on the visitors page) */
+try{setInterval(()=>{if(document.hidden)return;const busy=Date.now()-lastAct<120000||(player.s&&!audioPaused());if(!busy)return;
+  const k=new Date().toISOString().slice(0,10).replace(/-/g,""),m=store.get("myday",{});m[k]=(m[k]||0)+1;
+  const keys=Object.keys(m).sort();while(keys.length>30)delete m[keys.shift()];store.set("myday",m)},60000)}catch(e){}
 
 /* offline cache: the Quran text, tafsir, fonts and recently heard verses are kept on the phone (faster, works without network) */
 try{if(STANDALONE&&"serviceWorker" in navigator&&/\.vercel\.app$|^localhost$/.test(location.hostname))addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}))}catch(e){}
