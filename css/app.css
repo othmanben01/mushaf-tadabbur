@@ -610,3 +610,6 @@ html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
 .addays button{flex:1 1 0;min-width:0;padding-inline:4px;white-space:nowrap;font-size:.82rem}
 .adt b small{font-weight:400;color:var(--muted,#8a7d66);font-size:.78em}
 .adt{grid-template-columns:8.5em 1fr 4.4em}
+
+/* install guide: small hint under a step */
+.instbox li small{display:block;font-size:.8em;opacity:.7;margin-top:2px}

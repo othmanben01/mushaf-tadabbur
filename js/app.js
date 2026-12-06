@@ -1322,16 +1322,16 @@ const SHARE_IC=`<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stro
 const DOTS_IC=`<b>⋮</b>`;
 const INST={
  ar:{dir:"rtl",tab:"العربية",t:"ثبّت مصحف التدبر على هاتفك",p:"مجاني، يفتح بملء الشاشة بلا أشرطة المتصفح، ويعمل دون إنترنت. وتنتقل معه قراءتك وإعداداتك.",
-  ios:[`افتح الموقع في <b>Safari</b> واضغط زر <b>المشاركة</b> ${SHARE_IC}`,`اختر <b>«إضافة إلى الشاشة الرئيسية»</b> (قد تحتاج إلى التمرير للأسفل)`,`اضغط <b>«إضافة»</b>، ثم افتح المصحف من أيقونته`],
-  and:[`افتح الموقع في <b>Chrome</b> واضغط القائمة ${DOTS_IC}`,`اختر <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b>`,`أكّد، ثم افتح المصحف من أيقونته`],
+  ios:[`في متصفحك (Safari أو Chrome أو غيرهما) اضغط زر <b>المشاركة</b> ${SHARE_IC}<small>في Safari أسفل الشاشة، وفي Chrome داخل شريط العنوان</small>`,`اختر <b>«إضافة إلى الشاشة الرئيسية»</b> (قد تحتاج إلى التمرير للأسفل)`,`اضغط <b>«إضافة»</b>، ثم افتح المصحف من أيقونته<small>إن لم يظهر الخيار، افتح الموقع في Safari</small>`],
+  and:[`في متصفحك (Chrome أو Samsung Internet أو غيرهما) اضغط <b>القائمة</b> ${DOTS_IC} أو <b>≡</b>`,`اختر <b>«تثبيت التطبيق»</b> أو <b>«إضافة إلى الشاشة الرئيسية»</b><small>في Samsung Internet: «إضافة الصفحة إلى» ثم «الشاشة الرئيسية»</small>`,`أكّد، ثم افتح المصحف من أيقونته`],
   ios_h:"على iPhone", and_h:"على Android", go:"ثبّت الآن", ok:"حسنًا", done:"التطبيق مثبّت على هذا الجهاز ✓"},
  en:{dir:"ltr",tab:"English",t:"Install Mushaf Tadabbur on your phone",p:"Free, opens full screen without the browser bars, and works offline. Your reading and settings come with it.",
-  ios:[`Open the site in <b>Safari</b> and tap the <b>Share</b> button ${SHARE_IC}`,`Choose <b>“Add to Home Screen”</b> (you may need to scroll down)`,`Tap <b>“Add”</b>, then open the Mushaf from its icon`],
-  and:[`Open the site in <b>Chrome</b> and tap the menu ${DOTS_IC}`,`Choose <b>“Install app”</b> or <b>“Add to Home screen”</b>`,`Confirm, then open the Mushaf from its icon`],
+  ios:[`In your browser (Safari, Chrome or another) tap the <b>Share</b> button ${SHARE_IC}<small>At the bottom in Safari, in the address bar in Chrome</small>`,`Choose <b>“Add to Home Screen”</b> (you may need to scroll down)`,`Tap <b>“Add”</b>, then open the Mushaf from its icon<small>If the option is missing, open the site in Safari</small>`],
+  and:[`In your browser (Chrome, Samsung Internet or another) tap the <b>menu</b> ${DOTS_IC} or <b>≡</b>`,`Choose <b>“Install app”</b> or <b>“Add to Home screen”</b><small>In Samsung Internet: “Add page to”, then “Home screen”</small>`,`Confirm, then open the Mushaf from its icon`],
   ios_h:"On iPhone", and_h:"On Android", go:"Install now", ok:"OK", done:"The app is installed on this device ✓"},
  fr:{dir:"ltr",tab:"Français",t:"Installez Mushaf Tadabbur sur votre téléphone",p:"Gratuite, elle s’ouvre en plein écran sans les barres du navigateur et fonctionne hors connexion. Votre lecture et vos réglages suivent.",
-  ios:[`Ouvrez le site dans <b>Safari</b> et touchez le bouton <b>Partager</b> ${SHARE_IC}`,`Choisissez <b>« Sur l’écran d’accueil »</b> (faites défiler si besoin)`,`Touchez <b>« Ajouter »</b>, puis ouvrez le Mushaf depuis son icône`],
-  and:[`Ouvrez le site dans <b>Chrome</b> et touchez le menu ${DOTS_IC}`,`Choisissez <b>« Installer l’application »</b> ou <b>« Ajouter à l’écran d’accueil »</b>`,`Confirmez, puis ouvrez le Mushaf depuis son icône`],
+  ios:[`Dans votre navigateur (Safari, Chrome ou autre), touchez le bouton <b>Partager</b> ${SHARE_IC}<small>En bas dans Safari, dans la barre d’adresse dans Chrome</small>`,`Choisissez <b>« Sur l’écran d’accueil »</b> (faites défiler si besoin)`,`Touchez <b>« Ajouter »</b>, puis ouvrez le Mushaf depuis son icône<small>Si l’option n’apparaît pas, ouvrez le site dans Safari</small>`],
+  and:[`Dans votre navigateur (Chrome, Samsung Internet ou autre), touchez le <b>menu</b> ${DOTS_IC} ou <b>≡</b>`,`Choisissez <b>« Installer l’application »</b> ou <b>« Ajouter à l’écran d’accueil »</b><small>Dans Samsung Internet : « Ajouter la page à », puis « Écran d’accueil »</small>`,`Confirmez, puis ouvrez le Mushaf depuis son icône`],
   ios_h:"Sur iPhone", and_h:"Sur Android", go:"Installer maintenant", ok:"D’accord", done:"L’application est installée sur cet appareil ✓"}};
 function installHelp(){
   if(STANDALONE)carryData();
