@@ -1135,6 +1135,7 @@ async function renderMarks(){
 /* ---------- Visitors: free public counter (Abacus, no account). Page reached by typing #admin after the address. ---------- */
 const CNT="https://abacus.jasoncameron.dev",CNS="mushaf-tadabbur";
 const cday=d=>"day-"+d.toISOString().slice(0,10).replace(/-/g,"");
+let useMinuteHook=null; /* set below when this phone's minutes are sent to the counter */
 const TSTEPS=[1,5,30,120]; /* minutes: steps of the "time per user" distribution on the admin page */
 /* is the app really being used this minute? recitation playing, or screen touched recently: within 10 minutes
    while reading the Quran (reading a page without touching takes time), within 2 minutes elsewhere */
@@ -1162,7 +1163,7 @@ async function renderAdmin(){
       <section class="card adgrid">${k(v(D.users),"مستخدم")}${k(v(D.opens),"مرة فتح")}${k(fmtMin(D.minutes),"إجمالي وقت الاستخدام")}${k(fmtAvg(D.minutes,D.users),"متوسط لكل مستخدم")}</section>
       <h2 class="h2x" style="margin:22px 4px 10px">وقتك أنت (هذا الهاتف)</h2>
       ${(()=>{const m=store.get("myday",{}),key=d=>d.toISOString().slice(0,10).replace(/-/g,""),w=days.reduce((t,d)=>t+(m[key(d)]||0),0);
-        return `<section class="card adgrid">${k(fmtMin(m[key(days[6])]||0),"اليوم")}${k(fmtMin(m[key(days[5])]||0),"أمس")}${k(fmtMin(w),"آخر 7 أيام")}</section>`})()}
+        return `<section class="card adgrid">${k(fmtMin(Math.round(m[key(days[6])]||0)),"اليوم")}${k(fmtMin(Math.round(m[key(days[5])]||0)),"أمس")}${k(fmtMin(Math.round(w)),"آخر 7 أيام")}</section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">الوقت لكل زائر</h2>
       <section class="card"><div class="seg sm addays">${days.map((d,i)=>`<button type="button" data-di="${i}" aria-pressed="${i===D.sel}">${i===6?"اليوم":i===5?"أمس":d.getDate()+"/"+(d.getMonth()+1)}</button>`).join("")}</div>
       ${(()=>{const x=D.per[D.sel]||{},T=x.td;if(!T)return `<p class="note2">جارٍ التحميل…</p>`;
@@ -1293,18 +1294,31 @@ try{if(STANDALONE&&/\.vercel\.app$/.test(location.hostname)){
     if(first){store.set("counted",1);hit("users");hit("new-"+d.slice(4))}
     if(!sessionStorage.getItem("mt_hit")){sessionStorage.setItem("mt_hit","1");hit("opens")}
     if(store.get("cday","")!==d){if(!first)hit("ret-"+d.slice(4));store.set("cday",d);hit(d)}
-    /* one count per minute of real use (screen visible and touched in the last 2 minutes, or recitation playing) */
-    setInterval(()=>{if(document.hidden)return;if(!inUse())return;
-      const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4));
+    /* time of use, measured with the clock (not by counting ticks): every second of real use is added up
+       and kept on the phone between visits, and one count is sent for each full minute reached. Before, a visit
+       of 50 s counted 0 and the first minute of every visit was lost: the averages were far too low. */
+    useMinuteHook=()=>{const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4));
       /* time per visitor for this day: this phone's minutes today, and a signal when it passes each step */
       const dm=store.get("dmin",{d:"",m:0}),today=dd.slice(4),n=(dm.d===today?dm.m:0)+1;store.set("dmin",{d:today,m:n});if(TSTEPS.includes(n))hit("td"+n+"-"+today);
       /* time per user, anonymously: this phone's own total, and a signal the first time it passes each step */
-      const mine=+store.get("mymin",0)+1;store.set("mymin",mine);if(TSTEPS.includes(mine))hit("tot-"+mine)},60000);}}}catch(e){}
+      const mine=+store.get("mymin",0)+1;store.set("mymin",mine);if(TSTEPS.includes(mine))hit("tot-"+mine)};}}}catch(e){}
 
-/* your own time on this phone, per day (kept only here; shown on the visitors page) */
-try{setInterval(()=>{if(document.hidden)return;if(!inUse())return;
-  const k=new Date().toISOString().slice(0,10).replace(/-/g,""),m=store.get("myday",{});m[k]=(m[k]||0)+1;
-  const keys=Object.keys(m).sort();while(keys.length>30)delete m[keys.shift()];store.set("myday",m)},60000)}catch(e){}
+
+
+/* ---------- Time of use, measured with the clock ----------
+   Counted: the reciter playing (even screen off), or the screen on and touched/scrolled recently
+   (10 min while reading the Quran, 2 min elsewhere). The seconds add up across visits. */
+try{(()=>{let last=Date.now(),wasOn=true;
+  const step=()=>{const now=Date.now(),dt=Math.min((now-last)/1000,7200);last=now;
+    const playing=!!(player.s&&!audioPaused()),on=playing||(!document.hidden&&inUse());
+    /* the time since the last check counts if the app was in use at its start and is still in use now */
+    if(on&&wasOn&&dt>0){
+      const dk=new Date().toISOString().slice(0,10).replace(/-/g,""),m=store.get("myday",{});m[dk]=(m[dk]||0)+dt/60;
+      const keys=Object.keys(m).sort();while(keys.length>30)delete m[keys.shift()];store.set("myday",m);
+      let acc=+store.get("usesec",0)+dt;while(acc>=60){acc-=60;if(useMinuteHook)useMinuteHook()}store.set("usesec",acc)}
+    wasOn=on};
+  setInterval(step,15000);document.addEventListener("visibilitychange",step);addEventListener("pagehide",step);
+  ["touchstart","click","scroll","keydown"].forEach(ev=>addEventListener(ev,()=>{if(!wasOn)step()},{passive:true,capture:true}))})()}catch(e){}
 
 /* offline cache: the Quran text, tafsir, fonts and recently heard verses are kept on the phone (faster, works without network) */
 try{if(STANDALONE&&"serviceWorker" in navigator&&/\.vercel\.app$|^localhost$/.test(location.hostname))addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}))}catch(e){}
