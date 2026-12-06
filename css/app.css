@@ -604,3 +604,9 @@ html,body{max-width:100%;overflow-x:hidden;overflow-x:clip}
 .adt i{height:10px;background:var(--line,#e6dcc6);border-radius:5px;overflow:hidden}
 .adt s{display:block;height:100%;background:var(--gold);border-radius:5px}
 .adt b{text-align:left;font-variant-numeric:tabular-nums}
+
+.addays{direction:ltr;flex-wrap:nowrap;overflow-x:auto;margin-bottom:14px;scrollbar-width:none}
+.addays::-webkit-scrollbar{display:none}
+.addays button{flex:1 1 0;min-width:0;padding-inline:4px;white-space:nowrap;font-size:.82rem}
+.adt b small{font-weight:400;color:var(--muted,#8a7d66);font-size:.78em}
+.adt{grid-template-columns:8.5em 1fr 4.4em}

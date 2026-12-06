@@ -1136,6 +1136,9 @@ async function renderMarks(){
 const CNT="https://abacus.jasoncameron.dev",CNS="mushaf-tadabbur";
 const cday=d=>"day-"+d.toISOString().slice(0,10).replace(/-/g,"");
 const TSTEPS=[1,5,30,120]; /* minutes: steps of the "time per user" distribution on the admin page */
+/* is the app really being used this minute? recitation playing, or screen touched recently: within 10 minutes
+   while reading the Quran (reading a page without touching takes time), within 2 minutes elsewhere */
+const inUse=()=>{if(player.s&&!audioPaused())return true;const reading=!!current||!!curPage||/^#hifz-\d/.test(location.hash);return Date.now()-lastAct<(reading?600000:120000)};
 /* each request gives up after 6 s, so one slow answer never blocks the page */
 async function cget(k){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),6000);
   try{const r=await fetch(`${CNT}/get/${CNS}/${k}`,{cache:"no-store",signal:ac.signal});if(r.status===404)return 0;if(!r.ok)return null;return +(await r.json()).value||0}catch(e){return null}finally{clearTimeout(t)}}
@@ -1145,40 +1148,50 @@ async function renderAdmin(){
     <p class="note2">زياراتك من هذا الهاتف لا تُحتسب، والأرقام أعلاه للآخرين فقط.<br>على الآيفون، التطبيق المثبّت على الشاشة الرئيسية منفصل عن Safari: افتح هذه الصفحة مرة من داخله أيضًا، بالضغط 5 مرات متتالية على شعار التطبيق في الأعلى.</p></div>`;
   const days=[...Array(7)].map((_,i)=>new Date(Date.now()-(6-i)*864e5)),K=d=>cday(d).slice(4);
   const fmtMin=m=>m===null||m===undefined?"–":m<60?`${m} د`:`${Math.floor(m/60)} س ${m%60} د`;
+  /* average from minute counts, shown in minutes and seconds (never a rounded "0 min") */
+  const fmtAvg=(m,u)=>{if(!u||m==null)return "–";const sec=Math.round(m*60/u);return sec<60?`${sec} ث`:sec<3600?`${Math.floor(sec/60)} د ${sec%60} ث`:fmtMin(Math.round(sec/60))};
+  const pct=(a,b)=>b?` (${Math.round(a/b*100)}٪)`:"";
   const draw=(D,stamp)=>{const out=$("#adOut");if(!out||!D)return;const v=x=>x===null||x===undefined?"–":String(x);
-    const t=D.per[6]||{},avg=t.u&&t.m!=null?Math.round(t.m/t.u):null,max=Math.max(1,...D.per.map(x=>x.u||0));
+    const t=D.per[6]||{},max=Math.max(1,...D.per.map(x=>x.u||0)),maxm=Math.max(1,...D.per.map(x=>x.m||0));
     const k=(n,l,sub)=>`<div class="adk"><b>${n}</b><span>${l}</span>${sub?`<small>${sub}</small>`:""}</div>`;
     out.innerHTML=`<h2 class="h2x" style="margin:4px 4px 10px">اليوم</h2>
-      <section class="card adgrid">${k(v(t.u),"زائر اليوم")}${k(v(t.n),"زائر جديد")}${k(v(t.r),"عاد مرة أخرى")}${k(avg===null?"–":fmtMin(avg),"متوسط الوقت لكل زائر")}</section>
+      <section class="card adgrid">${k(v(t.u),"زائر اليوم")}${k(v(t.n),"زائر جديد")}${k(v(t.r)+pct(t.r||0,t.u),"عاد مرة أخرى")}${k(fmtAvg(t.m,t.u),"متوسط الوقت لكل زائر")}</section>
       <h2 class="h2x" style="margin:22px 4px 10px">أمس</h2>
-      ${(()=>{const y=D.per[5]||{},ya=y.u&&y.m!=null?Math.round(y.m/y.u):null;return `<section class="card adgrid">${k(v(y.u),"زائر أمس")}${k(v(y.n),"زائر جديد")}${k(v(y.r),"عاد مرة أخرى")}${k(ya===null?"–":fmtMin(ya),"متوسط الوقت لكل زائر")}</section>`})()}
+      ${(()=>{const y=D.per[5]||{};return `<section class="card adgrid">${k(v(y.u),"زائر أمس")}${k(v(y.n),"زائر جديد")}${k(v(y.r)+pct(y.r||0,y.u),"عاد مرة أخرى")}${k(fmtAvg(y.m,y.u),"متوسط الوقت لكل زائر")}</section>`})()}
       <h2 class="h2x" style="margin:22px 4px 10px">منذ البداية</h2>
-      <section class="card adgrid">${k(v(D.users),"مستخدم")}${k(v(D.opens),"مرة فتح")}${k(fmtMin(D.minutes),"إجمالي وقت الاستخدام")}${k(D.users&&D.minutes!=null?fmtMin(Math.round(D.minutes/D.users)):"–","متوسط لكل مستخدم")}</section>
+      <section class="card adgrid">${k(v(D.users),"مستخدم")}${k(v(D.opens),"مرة فتح")}${k(fmtMin(D.minutes),"إجمالي وقت الاستخدام")}${k(fmtAvg(D.minutes,D.users),"متوسط لكل مستخدم")}</section>
       <h2 class="h2x" style="margin:22px 4px 10px">وقتك أنت (هذا الهاتف)</h2>
       ${(()=>{const m=store.get("myday",{}),key=d=>d.toISOString().slice(0,10).replace(/-/g,""),w=days.reduce((t,d)=>t+(m[key(d)]||0),0);
         return `<section class="card adgrid">${k(fmtMin(m[key(days[6])]||0),"اليوم")}${k(fmtMin(m[key(days[5])]||0),"أمس")}${k(fmtMin(w),"آخر 7 أيام")}</section>`})()}
-      <h2 class="h2x" style="margin:22px 4px 10px">الوقت لكل مستخدم</h2>
-      ${(()=>{const T=D.tot||{};if(T[1]==null)return `<section class="card"><p class="note2">جارٍ التحميل…</p></section>`;
-        const rows=[["أقل من 5 دقائق",(T[1]||0)-(T[5]||0)],["من 5 إلى 30 دقيقة",(T[5]||0)-(T[30]||0)],["من 30 دقيقة إلى ساعتين",(T[30]||0)-(T[120]||0)],["أكثر من ساعتين",T[120]||0]];
+      <h2 class="h2x" style="margin:22px 4px 10px">الوقت لكل زائر</h2>
+      <section class="card"><div class="seg sm addays">${days.map((d,i)=>`<button type="button" data-di="${i}" aria-pressed="${i===D.sel}">${i===6?"اليوم":i===5?"أمس":d.getDate()+"/"+(d.getMonth()+1)}</button>`).join("")}</div>
+      ${(()=>{const x=D.per[D.sel]||{},T=x.td;if(!T)return `<p class="note2">جارٍ التحميل…</p>`;
+        const u=x.u||0,rows=[["أقل من دقيقة",Math.max(0,u-(T[1]||0))],["1 – 5 دقائق",(T[1]||0)-(T[5]||0)],["5 – 30 دقيقة",(T[5]||0)-(T[30]||0)],["30 د – ساعتان",(T[30]||0)-(T[120]||0)],["أكثر من ساعتين",T[120]||0]];
         const mx=Math.max(1,...rows.map(r=>r[1]));
-        return `<section class="card"><div class="adtime">${rows.map(([l,n])=>`<div class="adt"><span>${l}</span><i><s style="width:${n/mx*100}%"></s></i><b>${n}</b></div>`).join("")}</div>
-          <p class="note2">عدد المستخدمين حسب مجموع الوقت الذي قضاه كل واحد في التطبيق، ابتداءً من اليوم.</p></section>`})()}
+        return `<div class="adtime">${rows.map(([l,n])=>`<div class="adt"><span>${l}</span><i><s style="width:${n/mx*100}%"></s></i><b>${n}${u?`<small> ${Math.round(n/u*100)}٪</small>`:""}</b></div>`).join("")}</div>
+          <p class="note2">عدد زوار هذا اليوم حسب الوقت الذي قضاه كل واحد في التطبيق (القراءة والاستماع). يُحسب ابتداءً من 6/12.</p>`})()}</section>
       <h2 class="h2x" style="margin:22px 4px 10px">آخر 7 أيام</h2>
       <section class="card"><div class="adbars">${D.per.map((x,i)=>{const u=x.u||0,r=Math.min(u,x.r||0);return `<div class="adb" title="${u} زائر، ${r} عائد"><i style="height:${Math.max(2,u/max*100)}%"><s style="height:${u?r/u*100:0}%"></s></i><em>${u}</em></div>`}).join("")}</div>
       <div class="adax">${D.per.map((_,i)=>`<span>${i===6?"اليوم":days[i].getDate()+"/"+(days[i].getMonth()+1)}</span>`).join("")}</div>
       <div class="adleg"><span><i></i>جدد</span><span><i class="r"></i>عائدون</span></div></section>
+      <h2 class="h2x" style="margin:22px 4px 10px">الوقت في التطبيق كل يوم</h2>
+      <section class="card"><div class="adbars">${D.per.map(x=>{const m=x.m||0;return `<div class="adb" title="${fmtMin(m)}"><i style="height:${Math.max(2,m/maxm*100)}%"></i><em>${x.m==null?"–":fmtMin(m)}</em></div>`}).join("")}</div>
+      <div class="adax">${D.per.map((_,i)=>`<span>${i===6?"اليوم":days[i].getDate()+"/"+(days[i].getMonth()+1)}</span>`).join("")}</div></section>
       <p class="note2">${stamp}<br>الزوار الجدد والعائدون ووقت الاستخدام تُحسب منذ تفعيلها اليوم.</p>`};
   const saved=store.get("adcache2",null);if(saved)draw(saved,"آخر أرقام محفوظة… جارٍ التحديث");
   const pool=async(keys)=>{const out=[];for(let i=0;i<keys.length;i+=6)out.push(...await Promise.all(keys.slice(i,i+6).map(cget)));return out};
   const [users,opens,minutes]=await pool(["users","opens","minutes"]);
   if(users===null&&opens===null){if(!saved){const o=$("#adOut");if(o)o.innerHTML=`<p class="note2">تعذّر الاتصال بالعدّاد. حاول لاحقًا.</p>`}return}
   const tk=K(days[6]),[tu,tn,tr,tm]=await pool(["day-"+tk,"new-"+tk,"ret-"+tk,"min-"+tk]);
-  const D={users,opens,minutes,per:(saved&&saved.per)||days.map(()=>({}))};D.per[6]={u:tu,n:tn,r:tr,m:tm};draw(D,"جارٍ تحميل الأيام…");
-  const vals=await pool(days.slice(0,6).flatMap(d=>["day-"+K(d),"ret-"+K(d)]));
-  for(let i=0;i<6;i++)D.per[i]={u:vals[i*2],r:vals[i*2+1]};
+  const D={users,opens,minutes,sel:6,per:(saved&&saved.per)||days.map(()=>({}))};D.per[6]={...D.per[6],u:tu,n:tn,r:tr,m:tm};draw(D,"جارٍ تحميل الأيام…");
+  /* time per visitor for one day (the steps 1, 5, 30, 120 minutes reached that day) */
+  async function loadDay(i){const r=await pool(TSTEPS.map(m=>"td"+m+"-"+K(days[i])));D.per[i].td={};TSTEPS.forEach((m,j)=>{D.per[i].td[m]=r[j]||0})}
+  $("#adOut").addEventListener("click",async e=>{const b=e.target.closest("[data-di]");if(!b)return;D.sel=+b.dataset.di;draw(D,"جارٍ التحميل…");await loadDay(D.sel);draw(D,"محدَّث الآن")});
+  const vals=await pool(days.slice(0,6).flatMap(d=>["day-"+K(d),"ret-"+K(d),"min-"+K(d)]));
+  for(let i=0;i<6;i++)D.per[i]={...D.per[i],u:vals[i*3],r:vals[i*3+1],m:vals[i*3+2]};
   /* yesterday in full, and the time-per-user steps */
   const yk=K(days[5]),[yn,ym]=await pool(["new-"+yk,"min-"+yk]);D.per[5].n=yn;D.per[5].m=ym;
-  const tv=await pool(TSTEPS.map(m=>"tot-"+m));D.tot={};TSTEPS.forEach((m,i)=>{D.tot[m]=tv[i]});
+  await loadDay(D.sel);
   store.set("adcache2",D);draw(D,"محدَّث الآن");
 }
 function renderPrefs(){
@@ -1281,13 +1294,15 @@ try{if(STANDALONE&&/\.vercel\.app$/.test(location.hostname)){
     if(!sessionStorage.getItem("mt_hit")){sessionStorage.setItem("mt_hit","1");hit("opens")}
     if(store.get("cday","")!==d){if(!first)hit("ret-"+d.slice(4));store.set("cday",d);hit(d)}
     /* one count per minute of real use (screen visible and touched in the last 2 minutes, or recitation playing) */
-    setInterval(()=>{if(document.hidden)return;const busy=Date.now()-lastAct<120000||(player.s&&!audioPaused());if(!busy)return;
+    setInterval(()=>{if(document.hidden)return;if(!inUse())return;
       const dd=cday(new Date());hit("minutes");hit("min-"+dd.slice(4));
+      /* time per visitor for this day: this phone's minutes today, and a signal when it passes each step */
+      const dm=store.get("dmin",{d:"",m:0}),today=dd.slice(4),n=(dm.d===today?dm.m:0)+1;store.set("dmin",{d:today,m:n});if(TSTEPS.includes(n))hit("td"+n+"-"+today);
       /* time per user, anonymously: this phone's own total, and a signal the first time it passes each step */
       const mine=+store.get("mymin",0)+1;store.set("mymin",mine);if(TSTEPS.includes(mine))hit("tot-"+mine)},60000);}}}catch(e){}
 
 /* your own time on this phone, per day (kept only here; shown on the visitors page) */
-try{setInterval(()=>{if(document.hidden)return;const busy=Date.now()-lastAct<120000||(player.s&&!audioPaused());if(!busy)return;
+try{setInterval(()=>{if(document.hidden)return;if(!inUse())return;
   const k=new Date().toISOString().slice(0,10).replace(/-/g,""),m=store.get("myday",{});m[k]=(m[k]||0)+1;
   const keys=Object.keys(m).sort();while(keys.length>30)delete m[keys.shift()];store.set("myday",m)},60000)}catch(e){}
 
